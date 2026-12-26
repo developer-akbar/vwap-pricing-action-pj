@@ -83,6 +83,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
   const [endMin, setEndMin] = useState<number>(0);
   const [maxTradesPerDay, setMaxTradesPerDay] = useState<number>(3);
   const [stopAfterFirstWin, setStopAfterFirstWin] = useState<boolean>(true);
+  const [requireSpotOrBreakout, setRequireSpotOrBreakout] = useState<boolean>(true);
   const [vwapBodyPct, setVwapBodyPct] = useState<number>(0.35);
   const [closeTopPct, setCloseTopPct] = useState<number>(0.35);
   const [allowWickCut, setAllowWickCut] = useState<boolean>(true);
@@ -183,6 +184,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
           end_min: endMin,
           max_trades_per_day: maxTradesPerDay,
           stop_after_first_win: stopAfterFirstWin,
+          require_spot_or_breakout: requireSpotOrBreakout,
           vwap_body_pct: vwapBodyPct,
           close_top_pct: closeTopPct,
           allow_wick_vwap_cut: allowWickCut,
@@ -806,6 +808,10 @@ export const ExpiredOptionsBacktester: React.FC = () => {
             <label className="flex items-center gap-1.5 text-amber-300 font-medium">
               <input type="checkbox" checked={stopAfterFirstWin} onChange={(e) => setStopAfterFirstWin(e.target.checked)} className="accent-amber-500" />
               Stop After 1st Win (Max 2 Only If 1st Fails)
+            </label>
+            <label className="flex items-center gap-1.5 text-emerald-300 font-medium">
+              <input type="checkbox" checked={requireSpotOrBreakout} onChange={(e) => setRequireSpotOrBreakout(e.target.checked)} className="accent-emerald-500" />
+              Spot 15m OR Breakout (09:15–09:30)
             </label>
           </div>
         </div>

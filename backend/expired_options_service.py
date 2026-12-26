@@ -468,6 +468,7 @@ def backtest_single_expired_contract(
     option_type: str,
     params: dict[str, Any],
     spot_lookup: dict[int, tuple[int, int, int, float, float]] | None = None,
+    spot_or_map: dict[str, tuple[float, float]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Simulate V4 trades on one expired option contract and annotate candles."""
     if df.empty:
@@ -497,6 +498,7 @@ def backtest_single_expired_contract(
     sl_buffer = float(params.get("sl_buffer", 1.0))
     lot_size = int(params.get("lot_size", 65))
     spot_bias_mode = str(params.get("spot_bias_mode", "Morning Free + V11 HTF"))
+    require_spot_or_breakout = bool(params.get("require_spot_or_breakout", True))
 
     trades: list[dict[str, Any]] = []
     markers_by_idx: dict[int, dict[str, Any]] = {}
@@ -583,6 +585,17 @@ def backtest_single_expired_contract(
                 continue
             if not bool(row["raw_v4_signal"]):
                 continue
+
+            # Optional Spot 15m Opening Range Breakout (09:15-09:30 IST)
+            if require_spot_or_breakout and spot_or_map and date_str in spot_or_map and spot_lookup and bar_ts in spot_lookup:
+                if t_val < dt_time(9, 30):
+                    continue
+                or_high, or_low = spot_or_map[date_str]
+                spot_c = spot_lookup[bar_ts][4]
+                if option_type == "PE" and not (spot_c < or_low):
+                    continue
+                if option_type == "CE" and not (spot_c > or_high):
+                    continue
 
             # Optional Spot V11 Bias Gate
             if spot_bias_mode != "OFF (Option Chart Only)" and spot_lookup:
@@ -715,6 +728,7 @@ def run_expired_options_backtest(payload: dict[str, Any]) -> dict[str, Any]:
             option_type=opt_type,
             params=params,
             spot_lookup=spot_lookup,
+            spot_or_map=spot_or_map,
         )
         all_trades.extend(trades_out)
         contract_results.append(
@@ -1042,19 +1056,30 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
     params.setdefault("max_sl_pts", 21.0)
     params.setdefault("be_trigger_r", 1.5)
     params.setdefault("spot_bias_mode", "Morning Free + V11 HTF")
+    params.setdefault("require_spot_or_breakout", True)
 
     if not days:
         raise ValueError("Select at least one trading day from Step 1 to backtest.")
 
     spot_bias_mode = str(params.get("spot_bias_mode", "Morning Free + V11 HTF"))
+    require_spot_or_breakout = bool(params.get("require_spot_or_breakout", True))
     spot_lookup: dict[int, tuple[int, int, int, float, float]] | None = None
-    if spot_bias_mode != "OFF (Option Chart Only)":
+    spot_or_map: dict[str, tuple[float, float]] | None = None
+    if spot_bias_mode != "OFF (Option Chart Only)" or require_spot_or_breakout:
         all_from = min(str(d["date"]) for d in days)
         all_to = max(str(d["date"]) for d in days)
         spot_from = (datetime.strptime(all_from, "%Y-%m-%d").date() - timedelta(days=12)).strftime("%Y-%m-%d")
         spot_df = _fetch_spot_for_v11(underlying, spot_from, all_to)
         if not spot_df.empty:
             spot_lookup = _build_spot_bias_lookup(spot_df)
+            spot_df_or = spot_df.copy()
+            spot_df_or["date_str"] = spot_df_or["timestamp"].dt.strftime("%Y-%m-%d")
+            spot_df_or["time_obj"] = spot_df_or["timestamp"].dt.time
+            spot_or_map = {}
+            for d_str, g in spot_df_or.groupby("date_str"):
+                or_g = g[g["time_obj"] <= dt_time(9, 25)]
+                if not or_g.empty:
+                    spot_or_map[str(d_str)] = (float(or_g["high"].max()), float(or_g["low"].min()))
 
     # Build ordered list of (day_obj, option_symbol, option_type) targets
     targets: list[tuple[dict[str, Any], str, str]] = []
@@ -1121,6 +1146,7 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
             option_type=opt_type,
             params=params,
             spot_lookup=spot_lookup,
+            spot_or_map=spot_or_map,
         )
         all_trades.extend(trades_out)
         contract_results.append(
