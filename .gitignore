@@ -1,0 +1,33 @@
+# Python / Backend
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Node / Frontend
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Databases, Secrets & Logs (NEVER commit Fyers credentials/tokens)
+*.db
+*.sqlite
+*.sqlite3
+*.log
+.env
+.env.*
+
+# Large downloaded data & reference PDFs
+*.pdf
+backend/nse_fo_master.csv
+*.csv
+*.xlsx
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

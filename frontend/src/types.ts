@@ -1,0 +1,353 @@
+export type UnderlyingSymbol = string;
+
+export type TradeMode = 'PAPER' | 'LIVE';
+
+export interface BacktestSummary {
+  initial_capital: number;
+  final_capital: number;
+  net_pnl: number;
+  net_pnl_pct: number;
+  win_rate: number;
+  profit_factor: number;
+  max_drawdown: number;
+  max_drawdown_pct: number;
+  total_trades: number;
+  winning_trades: number;
+  losing_trades: number;
+  avg_daily_pnl: number;
+  trading_days: number;
+}
+
+export interface EquityPoint {
+  date: string;
+  equity: number;
+  daily_pnl: number;
+  drawdown: number;
+}
+
+export interface MonthlyPnlPoint {
+  month: string;
+  pnl: number;
+}
+
+export interface BacktestTrade {
+  id: number;
+  date: string;
+  side: 'CE' | 'PE';
+  option_symbol?: string;
+  atm_strike?: number;
+  option_strike_label?: string;
+  option_data_source?: string;
+  trigger_setup: string;
+  gap_pct: number;
+  gap_type: string;
+  entry_time: string;
+  entry_ts: number;
+  entry_spot: number;
+  sl_spot: number;
+  trailing_sl_spot: number;
+  target_spot: number;
+  option_entry?: number;
+  option_sl?: number;
+  option_target?: number;
+  option_exit?: number;
+  sl_method?: string;
+  sl_points?: number;
+  target_points?: number;
+  exit_time: string;
+  exit_ts: number;
+  exit_spot: number;
+  exit_reason: string;
+  lot_size: number;
+  gross_pnl: number;
+  costs: number;
+  net_pnl: number;
+}
+
+export interface BacktestResponse {
+  id?: number;
+  run_id?: number;
+  created_at?: string;
+  underlying: string;
+  data_source: string;
+  params: BacktestParams;
+  summary: BacktestSummary;
+  equity_curve: EquityPoint[];
+  monthly_pnl: MonthlyPnlPoint[];
+  trades: BacktestTrade[];
+}
+
+export interface BacktestParams {
+  underlying: string;
+  capital: number;
+  max_trades_per_day: number;
+  max_daily_loss_pct: number;
+  risk_per_trade_pct: number;
+  risk_reward_ratio: number;
+  lot_size: number;
+  atm_delta: number;
+  round_trip_cost: number;
+  strategy_id?: 'AG_VWAP_PA' | 'CANDLE_8_V2' | 'OPTION_VWAP_V4';
+  start_date?: string | null;
+  end_date?: string | null;
+}
+
+export interface CandlePoint {
+  time: number;
+  time_str: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  vwap: number;
+  ema_13: number;
+  ema_50: number;
+  ema_200: number;
+  stoch_k: number;
+  stoch_d: number;
+  pa_pattern: string;
+  signal_ce: boolean;
+  signal_pe: boolean;
+  gap_pct: number;
+  gap_type: string;
+}
+
+export interface OptionCandlePoint {
+  time: number;
+  time_str: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  vwap: number;
+  ema_5: number;
+  ema_13: number;
+}
+
+export interface PatternMarker {
+  time: number;
+  date: string;
+  time_str: string;
+  bias: 'BULLISH' | 'BEARISH';
+  name: string;
+  price: number;
+}
+
+export interface ConfirmedPatternSignal {
+  time: number;
+  date: string;
+  time_str: string;
+  side: 'CALL' | 'PUT';
+  pattern: string;
+  entry: number;
+  sl: number;
+  target: number;
+}
+
+export interface DayCandlesResponse {
+  date: string;
+  underlying: string;
+  gap_pct: number;
+  gap_type: string;
+  candles: CandlePoint[];
+  trades: BacktestTrade[];
+  option_symbol?: string | null;
+  option_strike_label?: string | null;
+  option_data_source?: string | null;
+  option_candles?: OptionCandlePoint[];
+  candlestick_patterns?: {
+    patterns: PatternMarker[];
+    confirmed_signals: ConfirmedPatternSignal[];
+  };
+}
+
+export interface FyersStatus {
+  has_credentials: boolean;
+  has_token: boolean;
+  app_id: string;
+  redirect_uri: string;
+  profile_name: string | null;
+  token_updated_at: string | null;
+  active_nifty_futures?: string;
+}
+
+export interface LiveTrade {
+  id: number;
+  created_at: string;
+  mode: TradeMode;
+  underlying: string;
+  option_symbol: string;
+  side: 'CE' | 'PE';
+  trigger_setup: string;
+  entry_time: string;
+  entry_spot: number;
+  entry_option_price: number;
+  sl_spot: number;
+  target_spot: number;
+  trailing_sl_spot: number;
+  exit_time: string | null;
+  exit_spot: number | null;
+  exit_option_price: number | null;
+  exit_reason: string | null;
+  qty: number;
+  net_pnl: number;
+  status: 'OPEN' | 'CLOSED';
+  order_id: string | null;
+}
+
+export interface ScannerStatus {
+  timestamp: string;
+  underlying: string;
+  mode: TradeMode;
+  spot: number;
+  prev_spot: number;
+  volume: number;
+  eff_volume: number;
+  vwap_source: string;
+  is_market_hours: boolean;
+  vwap: number;
+  vwap_relation: 'ABOVE' | 'BELOW';
+  vwap_distance_pct: number;
+  ema_13: number;
+  ema_50: number;
+  ema_200: number;
+  stoch_k: number;
+  stoch_d: number;
+  stoch_cross: 'BULLISH' | 'BEARISH';
+  pa_pattern: string;
+  signal_ce: boolean;
+  signal_pe: boolean;
+  action_taken: string;
+  daily_trade_count: number;
+  max_trades_per_day: number;
+  daily_pnl: number;
+  daily_loss_limit: number;
+  open_positions: LiveTrade[];
+  recent_trades: LiveTrade[];
+}
+
+export interface ExpiredQuota {
+  date: string;
+  used: number;
+  limit: number;
+  remaining: number;
+  warning: boolean;
+}
+
+export interface ExpiredContractItem {
+  symbol: string;
+  option_type: 'CE' | 'PE' | string;
+  strike: number | null;
+}
+
+export interface ExpiredCandlePoint {
+  time: number;
+  timestamp: string;
+  date: string;
+  time_str: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  oi: number | null;
+  iv: number | null;
+  delta: number | null;
+  gamma: number | null;
+  theta: number | null;
+  vega: number | null;
+  opt_vwap: number;
+  opt_ema: number;
+  opt_atr: number;
+  opt_rsi: number;
+  signal_buy: boolean;
+  marker_type: string | null;
+  marker_price: number | null;
+}
+
+export interface ExpiredTradeRow {
+  expiry_date: string;
+  option_symbol: string;
+  strike: number | null;
+  option_type: string;
+  date: string;
+  setup: string;
+  entry_time: string;
+  entry_ts: number;
+  entry_price: number;
+  sl_price: number;
+  target_price: number;
+  exit_time: string;
+  exit_ts: number;
+  exit_price: number;
+  exit_reason: string;
+  points: number;
+  lot_size: number;
+  pnl: number;
+}
+
+export interface ExpiredContractResult {
+  symbol: string;
+  date?: string;
+  expiry_date: string;
+  strike: number | null;
+  option_type: string;
+  from_cache: boolean;
+  candle_count: number;
+  trade_count: number;
+  candles: ExpiredCandlePoint[];
+  trades: ExpiredTradeRow[];
+}
+
+export interface SetupBreakdownItem {
+  setup: string;
+  trades: number;
+  wins: number;
+  losses: number;
+  win_rate: number;
+  net_points: number;
+  net_pnl: number;
+}
+
+export interface ExpiredBacktestResponse {
+  summary: {
+    total_trades: number;
+    winning_trades: number;
+    losing_trades: number;
+    win_rate: number;
+    net_points: number;
+    net_pnl: number;
+    max_drawdown: number;
+    profit_factor: number;
+    contracts_tested: number;
+    cache_hits: number;
+    api_calls: number;
+    skipped_due_to_batch_limit?: number;
+  };
+  setup_breakdown?: SetupBreakdownItem[];
+  quota: ExpiredQuota;
+  contracts: ExpiredContractResult[];
+  trades: ExpiredTradeRow[];
+}
+
+export interface ScannedTradingDay {
+  date: string;
+  expiry_date: string;
+  is_active?: boolean;
+  spot_open: number;
+  atm_strike: number;
+  spot_bias: 'CALL' | 'PUT' | 'NEUTRAL';
+  ce_symbol: string | null;
+  pe_symbol: string | null;
+  ce_cached: boolean;
+  pe_cached: boolean;
+}
+
+export interface ScanTradingDaysResponse {
+  underlying: string;
+  resolution: string;
+  days: ScannedTradingDay[];
+  quota: ExpiredQuota;
+}

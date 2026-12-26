@@ -1,0 +1,1031 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CandlestickSeries,
+  ColorType,
+  LineSeries,
+  createChart,
+  createSeriesMarkers,
+  type SeriesMarker,
+  type Time,
+  type UTCTimestamp,
+} from 'lightweight-charts';
+import {
+  AlertTriangle,
+  CheckSquare,
+  Download,
+  History,
+  Layers,
+  Play,
+  Radar,
+} from 'lucide-react';
+import { api } from '../api';
+import type {
+  ExpiredBacktestResponse,
+  ExpiredQuota,
+  ScannedTradingDay,
+} from '../types';
+
+type SideMode = 'V11_GUIDED' | 'BOTH' | 'PE_ONLY' | 'CE_ONLY';
+
+function toIsoDate(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}
+
+function downloadCsv(
+  filename: string,
+  headers: string[],
+  rows: (string | number | boolean | null | undefined)[][]
+) {
+  const escape = (v: unknown) => {
+    const s = v === null || v === undefined ? '' : String(v);
+    return s.includes(',') || s.includes('"') || s.includes('\n')
+      ? `"${s.replace(/"/g, '""')}"`
+      : s;
+  };
+  const csv = [headers.join(','), ...rows.map((r) => r.map(escape).join(','))].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export const ExpiredOptionsBacktester: React.FC = () => {
+  const today = useMemo(() => new Date(), []);
+  const yesterdayStr = useMemo(() => toIsoDate(new Date(today.getTime() - 86400000)), [today]);
+
+  const [underlying, setUnderlying] = useState<'NSE:NIFTY50-INDEX' | 'BSE:SENSEX-INDEX'>('NSE:NIFTY50-INDEX');
+  const [rangeFrom, setRangeFrom] = useState<string>(() => toIsoDate(new Date(today.getTime() - 30 * 86400000)));
+  const [rangeTo, setRangeTo] = useState<string>(() => toIsoDate(new Date(today.getTime() - 86400000)));
+  const [resolution, setResolution] = useState<string>('5');
+
+  const [scannedDays, setScannedDays] = useState<ScannedTradingDay[]>([]);
+  const [selectedDates, setSelectedDates] = useState<Record<string, boolean>>({});
+  const [sideMode, setSideMode] = useState<SideMode>('V11_GUIDED');
+
+  const [quota, setQuota] = useState<ExpiredQuota | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<ExpiredBacktestResponse | null>(null);
+
+  const [activeChartKey, setActiveChartKey] = useState<string>('');
+  const [showRefEma, setShowRefEma] = useState<boolean>(false);
+  const [chartWindow, setChartWindow] = useState<'FULL' | 'MORNING'>('FULL');
+
+  // Pine Script V4 Parameters (with 12:00 PM new-entry cutoff & Spot V11 Bias default)
+  const [spotBiasMode, setSpotBiasMode] = useState<'OFF (Option Chart Only)' | 'Morning Free + V11 HTF' | 'Strict V11 Spot Bias'>('Morning Free + V11 HTF');
+  const [startHour, setStartHour] = useState<number>(9);
+  const [startMin, setStartMin] = useState<number>(15);
+  const [endHour, setEndHour] = useState<number>(12);
+  const [endMin, setEndMin] = useState<number>(0);
+  const [maxTradesPerDay, setMaxTradesPerDay] = useState<number>(3);
+  const [stopAfterFirstWin, setStopAfterFirstWin] = useState<boolean>(true);
+  const [vwapBodyPct, setVwapBodyPct] = useState<number>(0.35);
+  const [closeTopPct, setCloseTopPct] = useState<number>(0.35);
+  const [allowWickCut, setAllowWickCut] = useState<boolean>(true);
+  const [allowVwapBounce, setAllowVwapBounce] = useState<boolean>(false);
+  const [maxExtendAtr, setMaxExtendAtr] = useState<number>(2.8);
+  const [rsiMaxBuy, setRsiMaxBuy] = useState<number>(75);
+  const [rrRatio, setRrRatio] = useState<number>(1.5);
+  const [minSlPts, setMinSlPts] = useState<number>(6);
+  const [maxSlPts, setMaxSlPts] = useState<number>(25);
+  const [useBreakeven, setUseBreakeven] = useState<boolean>(true);
+  const [lotSize, setLotSize] = useState<number>(65);
+
+  const chartContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    api.getExpiredQuota().then(setQuota).catch(() => {});
+  }, []);
+
+  const handleUnderlyingChange = (sym: 'NSE:NIFTY50-INDEX' | 'BSE:SENSEX-INDEX') => {
+    setUnderlying(sym);
+    setLotSize(sym.includes('SENSEX') ? 20 : 65);
+    setScannedDays([]);
+    setSelectedDates({});
+    setResult(null);
+  };
+
+  const handleScanDays = async () => {
+    setScanning(true);
+    setError(null);
+    try {
+      const res = await api.scanExpiredTradingDays({
+        underlying,
+        range_from: rangeFrom,
+        range_to: rangeTo,
+        resolution,
+      });
+      setScannedDays(res.days);
+      setQuota(res.quota);
+      const sel: Record<string, boolean> = {};
+      for (const d of res.days) sel[d.date] = true;
+      setSelectedDates(sel);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to scan trading days');
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const selectedDayObjects = useMemo(
+    () => scannedDays.filter((d) => selectedDates[d.date]),
+    [scannedDays, selectedDates]
+  );
+
+  const uncachedCallStats = useMemo(() => {
+    let totalTargets = 0;
+    let uncachedCalls = 0;
+    for (const d of selectedDayObjects) {
+      const wantCe =
+        sideMode === 'BOTH' ||
+        sideMode === 'CE_ONLY' ||
+        (sideMode === 'V11_GUIDED' && (d.spot_bias === 'CALL' || d.spot_bias === 'NEUTRAL'));
+      const wantPe =
+        sideMode === 'BOTH' ||
+        sideMode === 'PE_ONLY' ||
+        (sideMode === 'V11_GUIDED' && (d.spot_bias === 'PUT' || d.spot_bias === 'NEUTRAL'));
+
+      if (wantCe && d.ce_symbol) {
+        totalTargets += 1;
+        if (!d.ce_cached && !d.is_active) uncachedCalls += 1;
+      }
+      if (wantPe && d.pe_symbol) {
+        totalTargets += 1;
+        if (!d.pe_cached && !d.is_active) uncachedCalls += 1;
+      }
+    }
+    return { totalTargets, uncachedCalls };
+  }, [selectedDayObjects, sideMode]);
+
+  const runBatch = async (maxUncached: number | null) => {
+    if (selectedDayObjects.length === 0) {
+      setError('Select at least one trading day from Step 1.');
+      return;
+    }
+    setRunning(true);
+    setError(null);
+    try {
+      const res = await api.runExpiredBatchBacktest({
+        underlying,
+        resolution,
+        side_mode: sideMode,
+        max_uncached_calls: maxUncached,
+        days: selectedDayObjects,
+        params: {
+          spot_bias_mode: spotBiasMode,
+          start_hour: startHour,
+          start_min: startMin,
+          end_hour: endHour,
+          end_min: endMin,
+          max_trades_per_day: maxTradesPerDay,
+          stop_after_first_win: stopAfterFirstWin,
+          vwap_body_pct: vwapBodyPct,
+          close_top_pct: closeTopPct,
+          allow_wick_vwap_cut: allowWickCut,
+          allow_vwap_bounce: allowVwapBounce,
+          max_extend_atr: maxExtendAtr,
+          rsi_max_buy: rsiMaxBuy,
+          rr_ratio: rrRatio,
+          min_sl_pts: minSlPts,
+          max_sl_pts: maxSlPts,
+          use_breakeven: useBreakeven,
+          lot_size: lotSize,
+        },
+      });
+      setResult(res);
+      setQuota(res.quota);
+      if (res.contracts.length > 0) {
+        const first = res.contracts[0];
+        setActiveChartKey(`${first.date ?? ''}|${first.symbol}`);
+      }
+      // Refresh scan cache status cleanly without extra Spot calls? Update local cached flags:
+      const newlyCached = new Set(res.contracts.filter((c) => c.candle_count > 0).map((c) => `${c.symbol}|${c.date ?? ''}`));
+      setScannedDays((prev) =>
+        prev.map((d) => ({
+          ...d,
+          ce_cached: d.ce_cached || (d.ce_symbol ? newlyCached.has(`${d.ce_symbol}|${d.date}`) : false),
+          pe_cached: d.pe_cached || (d.pe_symbol ? newlyCached.has(`${d.pe_symbol}|${d.date}`) : false),
+        }))
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Batch backtest failed');
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const activeContractResult = useMemo(() => {
+    if (!result || result.contracts.length === 0) return null;
+    return (
+      result.contracts.find((c) => `${c.date ?? ''}|${c.symbol}` === activeChartKey) ??
+      result.contracts[0]
+    );
+  }, [result, activeChartKey]);
+
+  const visibleCandles = useMemo(() => {
+    if (!activeContractResult) return [];
+    if (chartWindow === 'MORNING') {
+      return activeContractResult.candles.filter((c) => c.time_str <= '12:00');
+    }
+    return activeContractResult.candles;
+  }, [activeContractResult, chartWindow]);
+
+  useEffect(() => {
+    if (!chartContainerRef.current || visibleCandles.length === 0) return;
+
+    const chart = createChart(chartContainerRef.current, {
+      layout: {
+        background: { type: ColorType.Solid, color: '#0B0F19' },
+        textColor: '#9CA3AF',
+      },
+      grid: {
+        vertLines: { color: '#1F2937' },
+        horzLines: { color: '#1F2937' },
+      },
+      width: chartContainerRef.current.clientWidth,
+      height: 430,
+      timeScale: {
+        timeVisible: true,
+        secondsVisible: false,
+        borderColor: '#374151',
+        tickMarkFormatter: (t: Time) =>
+          typeof t === 'number'
+            ? new Date(t * 1000).toLocaleTimeString('en-IN', {
+                timeZone: 'Asia/Kolkata',
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: false,
+              })
+            : String(t),
+      },
+      rightPriceScale: { borderColor: '#374151' },
+      localization: {
+        timeFormatter: (t: Time) =>
+          typeof t === 'number'
+            ? new Date(t * 1000).toLocaleString('en-IN', {
+                timeZone: 'Asia/Kolkata',
+                month: 'short',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: false,
+              })
+            : String(t),
+      },
+    });
+
+    const candleSeries = chart.addSeries(CandlestickSeries, {
+      upColor: '#10B981',
+      downColor: '#F43F5E',
+      borderVisible: false,
+      wickUpColor: '#10B981',
+      wickDownColor: '#F43F5E',
+    });
+
+    const vwapSeries = chart.addSeries(LineSeries, {
+      color: '#F59E0B',
+      lineWidth: 2,
+      title: 'Option VWAP',
+    });
+
+    const emaSeries = showRefEma
+      ? chart.addSeries(LineSeries, {
+          color: '#22D3EE',
+          lineWidth: 1,
+          title: 'Ref EMA 9',
+        })
+      : null;
+
+    candleSeries.setData(
+      visibleCandles.map((c) => ({
+        time: c.time as UTCTimestamp,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+      }))
+    );
+    vwapSeries.setData(
+      visibleCandles.map((c) => ({
+        time: c.time as UTCTimestamp,
+        value: c.opt_vwap,
+      }))
+    );
+    if (emaSeries) {
+      emaSeries.setData(
+        visibleCandles.map((c) => ({
+          time: c.time as UTCTimestamp,
+          value: c.opt_ema,
+        }))
+      );
+    }
+
+    const markers: SeriesMarker<Time>[] = [];
+    for (const c of visibleCandles) {
+      if (!c.marker_type) continue;
+      const isBuy = c.marker_type.startsWith('BUY');
+      const isTp = c.marker_type === 'TP HIT';
+      const isBe = c.marker_type === 'BE HIT';
+      markers.push({
+        time: c.time as UTCTimestamp,
+        position: isBuy ? 'belowBar' : 'aboveBar',
+        color: isBuy ? '#10B981' : isTp ? '#22C55E' : isBe ? '#9CA3AF' : '#F43F5E',
+        shape: isBuy ? 'arrowUp' : 'arrowDown',
+        text: `${c.marker_type} @ ${c.marker_price ?? c.close}`,
+      });
+    }
+    createSeriesMarkers(candleSeries, markers);
+    chart.timeScale().fitContent();
+
+    const handleResize = () => {
+      if (chartContainerRef.current) {
+        chart.applyOptions({ width: chartContainerRef.current.clientWidth });
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      chart.remove();
+    };
+  }, [visibleCandles, showRefEma]);
+
+  const handleDownloadCandlesCsv = () => {
+    if (!activeContractResult) return;
+    const headers = [
+      'timestamp_ist', 'date', 'time', 'open', 'high', 'low', 'close', 'volume',
+      'oi', 'iv', 'delta', 'gamma', 'theta', 'vega',
+      'opt_vwap', 'opt_ema', 'opt_atr', 'opt_rsi', 'signal_buy', 'marker_type', 'marker_price',
+    ];
+    const rows = activeContractResult.candles.map((c) => [
+      c.timestamp, c.date, c.time_str, c.open, c.high, c.low, c.close, c.volume,
+      c.oi, c.iv, c.delta, c.gamma, c.theta, c.vega,
+      c.opt_vwap, c.opt_ema, c.opt_atr, c.opt_rsi, c.signal_buy, c.marker_type, c.marker_price,
+    ]);
+    downloadCsv(
+      `${activeContractResult.symbol.replace(':', '_')}_${activeContractResult.date ?? ''}_candles.csv`,
+      headers,
+      rows
+    );
+  };
+
+  const handleDownloadTradesCsv = () => {
+    if (!result) return;
+    const headers = [
+      'expiry_date', 'option_symbol', 'strike', 'option_type', 'setup',
+      'entry_time', 'entry_price', 'sl_price', 'target_price',
+      'exit_time', 'exit_price', 'exit_reason', 'points', 'lot_size', 'pnl',
+    ];
+    const rows = result.trades.map((t) => [
+      t.expiry_date, t.option_symbol, t.strike, t.option_type, t.setup,
+      t.entry_time, t.entry_price, t.sl_price, t.target_price,
+      t.exit_time, t.exit_price, t.exit_reason, t.points, t.lot_size, t.pnl,
+    ]);
+    downloadCsv(`expired_options_v4_trades_${underlying.replace(':', '_')}.csv`, headers, rows);
+  };
+
+  const isDayZeroQuota = (d: ScannedTradingDay): boolean => {
+    const wantCe =
+      sideMode === 'BOTH' ||
+      sideMode === 'CE_ONLY' ||
+      (sideMode === 'V11_GUIDED' && (d.spot_bias === 'CALL' || d.spot_bias === 'NEUTRAL'));
+    const wantPe =
+      sideMode === 'BOTH' ||
+      sideMode === 'PE_ONLY' ||
+      (sideMode === 'V11_GUIDED' && (d.spot_bias === 'PUT' || d.spot_bias === 'NEUTRAL'));
+    const ceReady = !wantCe || !d.ce_symbol || d.ce_cached || !!d.is_active;
+    const peReady = !wantPe || !d.pe_symbol || d.pe_cached || !!d.is_active;
+    return ceReady && peReady;
+  };
+
+  const cachedDaysCount = useMemo(
+    () => scannedDays.filter(isDayZeroQuota).length,
+    [scannedDays, sideMode]
+  );
+
+  const selectAllCached = () => {
+    const next: Record<string, boolean> = {};
+    for (const d of scannedDays) next[d.date] = isDayZeroQuota(d);
+    setSelectedDates(next);
+  };
+
+  const selectAllUncached = () => {
+    const next: Record<string, boolean> = {};
+    for (const d of scannedDays) next[d.date] = !isDayZeroQuota(d);
+    setSelectedDates(next);
+  };
+
+  const selectAllDays = () => {
+    const next: Record<string, boolean> = {};
+    for (const d of scannedDays) next[d.date] = true;
+    setSelectedDates(next);
+  };
+
+  const clearSelection = () => {
+    setSelectedDates({});
+  };
+
+  const allSelected = scannedDays.length > 0 && selectedDayObjects.length === scannedDays.length;
+
+  return (
+    <div className="space-y-5">
+      {/* Header & Quota Banner */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-800 bg-[#111827] p-4">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-amber-500/15 text-amber-400">
+            <History className="h-5 w-5" />
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-white">
+              Expired Options Backtester (Auto-ATM + Spot V11 Bias)
+            </h2>
+            <p className="text-xs text-gray-400">
+              Resolves 09:15 Spot Open → Morning ATM Strike • 12:00 PM New-Entry Cutoff • Single-Day SQLite Cache
+            </p>
+          </div>
+        </div>
+
+        {quota && (
+          <div
+            className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium ${
+              quota.warning
+                ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+            }`}
+          >
+            {quota.warning && <AlertTriangle className="h-4 w-4" />}
+            <span>
+              FYERS Expired API Today: <strong>{quota.used} / {quota.limit}</strong> uncached requests
+              {quota.warning ? ' (Approaching Standard 10/day limit)' : ''}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Step 1: Spot Scan Controls */}
+      <div className="rounded-xl border border-gray-800 bg-[#111827] p-4">
+        <div className="mb-3 flex flex-wrap items-end gap-3">
+          <div className="min-w-[210px]">
+            <label className="mb-1 block text-[11px] text-gray-400">Underlying Index</label>
+            <select
+              value={underlying}
+              onChange={(e) => handleUnderlyingChange(e.target.value as 'NSE:NIFTY50-INDEX' | 'BSE:SENSEX-INDEX')}
+              className="w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-xs font-semibold text-gray-100"
+            >
+              <option value="NSE:NIFTY50-INDEX">NIFTY 50 (Step 50 • Lot 65)</option>
+              <option value="BSE:SENSEX-INDEX">SENSEX (Step 100 • Lot 20)</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">From Date</label>
+            <input
+              type="date"
+              value={rangeFrom}
+              onChange={(e) => setRangeFrom(e.target.value)}
+              className="rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-xs text-gray-100"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">To Date (Max Yesterday)</label>
+            <input
+              type="date"
+              max={yesterdayStr}
+              value={rangeTo}
+              onChange={(e) => setRangeTo(e.target.value > yesterdayStr ? yesterdayStr : e.target.value)}
+              className="rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-xs text-gray-100"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Resolution</label>
+            <select
+              value={resolution}
+              onChange={(e) => setResolution(e.target.value)}
+              className="rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-xs text-gray-100"
+            >
+              <option value="1">1 min</option>
+              <option value="3">3 min</option>
+              <option value="5">5 min (Default)</option>
+              <option value="15">15 min</option>
+              <option value="1D">1 Day</option>
+            </select>
+          </div>
+          <button
+            onClick={handleScanDays}
+            disabled={scanning}
+            className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-gray-950 hover:bg-amber-400 disabled:opacity-50"
+          >
+            <Radar className="h-4 w-4" />
+            {scanning ? 'Scanning Spot & Expiries...' : '1. Scan Trading Days (Spot Open, ATM & V11 Bias)'}
+          </button>
+          <span className="text-[11px] text-emerald-400">Uses 0 Expired API Quota</span>
+        </div>
+
+        {/* Daily ATM & V11 Bias Table */}
+        {scannedDays.length > 0 && (
+          <div className="mt-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-800 bg-[#0B0F19] px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={selectAllCached}
+                  className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25"
+                >
+                  Select All Cached (0 Quota)
+                </button>
+                <button
+                  onClick={selectAllUncached}
+                  className="rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/25"
+                >
+                  Select All Uncached
+                </button>
+                <button
+                  onClick={selectAllDays}
+                  className="rounded-md border border-gray-700 bg-gray-800/70 px-2.5 py-1 text-[11px] font-medium text-gray-200 hover:bg-gray-700"
+                >
+                  Select All
+                </button>
+                <button
+                  onClick={clearSelection}
+                  className="rounded-md border border-gray-700 bg-gray-800/70 px-2.5 py-1 text-[11px] font-medium text-gray-400 hover:text-gray-200"
+                >
+                  Clear Selection
+                </button>
+              </div>
+              <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300">
+                Total Cached Days: {cachedDaysCount} / {scannedDays.length}
+              </span>
+            </div>
+
+            <div className="max-h-64 overflow-y-auto rounded-lg border border-gray-800 bg-[#0B0F19]">
+            <table className="w-full text-left text-xs">
+              <thead className="sticky top-0 border-b border-gray-800 bg-[#111827] text-[11px] uppercase text-gray-400">
+                <tr>
+                  <th className="px-3 py-2">
+                    <input
+                      type="checkbox"
+                      checked={allSelected}
+                      onChange={(e) => {
+                        const val = e.target.checked;
+                        const next: Record<string, boolean> = {};
+                        for (const d of scannedDays) next[d.date] = val;
+                        setSelectedDates(next);
+                      }}
+                      className="accent-emerald-500"
+                    />
+                  </th>
+                  <th className="px-3 py-2">Date</th>
+                  <th className="px-3 py-2">Active Expiry</th>
+                  <th className="px-3 py-2 text-right">Spot 9:15 Open</th>
+                  <th className="px-3 py-2 text-right">ATM Strike</th>
+                  <th className="px-3 py-2">Spot V11 Bias (09:15–12:00)</th>
+                  <th className="px-3 py-2">CE Cache</th>
+                  <th className="px-3 py-2">PE Cache</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-800/60">
+                {scannedDays.map((d) => (
+                  <tr key={d.date} className="hover:bg-gray-800/40">
+                    <td className="px-3 py-1.5">
+                      <input
+                        type="checkbox"
+                        checked={!!selectedDates[d.date]}
+                        onChange={(e) =>
+                          setSelectedDates((prev) => ({ ...prev, [d.date]: e.target.checked }))
+                        }
+                        className="accent-emerald-500"
+                      />
+                    </td>
+                    <td className="px-3 py-1.5 font-mono text-gray-200">{d.date}</td>
+                    <td className="px-3 py-1.5 font-mono text-gray-400">{d.expiry_date}</td>
+                    <td className="px-3 py-1.5 text-right font-mono text-gray-200">
+                      {d.spot_open.toFixed(2)}
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-mono font-bold text-amber-300">
+                      {d.atm_strike}
+                    </td>
+                    <td className="px-3 py-1.5">
+                      <span
+                        className={`inline-block rounded px-2 py-0.5 text-[10px] font-bold ${
+                          d.spot_bias === 'CALL'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : d.spot_bias === 'PUT'
+                            ? 'bg-rose-500/20 text-rose-300'
+                            : 'bg-gray-700/60 text-gray-300'
+                        }`}
+                      >
+                        {d.spot_bias === 'NEUTRAL' ? 'BOTH / NEUTRAL' : d.spot_bias}
+                      </span>
+                    </td>
+                    <td className="px-3 py-1.5">
+                      <span
+                        className={`text-[11px] font-medium ${
+                          d.ce_cached
+                            ? 'text-emerald-400'
+                            : d.is_active
+                            ? 'text-cyan-400'
+                            : 'text-amber-400'
+                        }`}
+                      >
+                        {d.ce_symbol
+                          ? d.ce_cached
+                            ? 'Cached'
+                            : d.is_active
+                            ? 'Active (0 Quota)'
+                            : 'Needs API'
+                          : 'N/A'}
+                      </span>
+                    </td>
+                    <td className="px-3 py-1.5">
+                      <span
+                        className={`text-[11px] font-medium ${
+                          d.pe_cached
+                            ? 'text-emerald-400'
+                            : d.is_active
+                            ? 'text-cyan-400'
+                            : 'text-amber-400'
+                        }`}
+                      >
+                        {d.pe_symbol
+                          ? d.pe_cached
+                            ? 'Cached'
+                            : d.is_active
+                            ? 'Active (0 Quota)'
+                            : 'Needs API'
+                          : 'N/A'}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Step 2: Option Side Mode & Batch Execution */}
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-gray-800 bg-[#111827] p-4">
+        <div className="flex flex-wrap items-center gap-4">
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">2. Option Side Mode</label>
+            <select
+              value={sideMode}
+              onChange={(e) => setSideMode(e.target.value as SideMode)}
+              className="rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-xs font-semibold text-amber-300"
+            >
+              <option value="V11_GUIDED">Spot V11 Bias Guided (Recommended — Saves Quota)</option>
+              <option value="BOTH">Both ATM CE &amp; PE</option>
+              <option value="PE_ONLY">Only ATM PE</option>
+              <option value="CE_ONLY">Only ATM CE</option>
+            </select>
+          </div>
+
+          <div className="rounded-lg border border-gray-800 bg-[#0B0F19] px-3 py-2 text-xs">
+            <span className="text-gray-400">Selected: </span>
+            <strong className="text-white">{selectedDayObjects.length} days</strong>
+            <span className="mx-2 text-gray-600">|</span>
+            <span className="text-gray-400">Targets: </span>
+            <strong className="text-white">{uncachedCallStats.totalTargets}</strong>
+            <span className="mx-2 text-gray-600">|</span>
+            <span className="text-gray-400">Uncached API Calls Needed: </span>
+            <strong className={uncachedCallStats.uncachedCalls > 10 ? 'text-amber-400' : 'text-emerald-400'}>
+              {uncachedCallStats.uncachedCalls}
+            </strong>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => runBatch(10)}
+            disabled={running || selectedDayObjects.length === 0}
+            className="inline-flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-bold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
+          >
+            <Layers className="h-4 w-4" />
+            {running ? 'Running...' : 'Run Next Batch (Max 10 Uncached)'}
+          </button>
+          <button
+            onClick={() => runBatch(null)}
+            disabled={running || selectedDayObjects.length === 0}
+            className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-gray-950 hover:bg-emerald-400 disabled:opacity-50"
+          >
+            <Play className="h-4 w-4" />
+            {running ? 'Running...' : 'Run All Selected'}
+          </button>
+        </div>
+      </div>
+
+      {/* Step 3: Pine Script V4 Inputs */}
+      <div className="rounded-xl border border-gray-800 bg-[#111827] p-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold uppercase tracking-wider text-gray-400">
+            3. Pine Script V4 Strategy Inputs (New Entries Cutoff at 12:00 PM IST; Open Trades Run to SL/TP/EOD)
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
+          <div className="col-span-2">
+            <label className="mb-1 block text-[11px] text-gray-400">Spot V11 Gate (Inside V4)</label>
+            <select
+              value={spotBiasMode}
+              onChange={(e) => setSpotBiasMode(e.target.value as typeof spotBiasMode)}
+              className="w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-2.5 py-1.5 text-xs text-gray-100"
+            >
+              <option value="OFF (Option Chart Only)">OFF (Option Chart Only)</option>
+              <option value="Morning Free + V11 HTF">Morning Free + V11 HTF</option>
+              <option value="Strict V11 Spot Bias">Strict V11 Spot Bias</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Start (HH:MM)</label>
+            <div className="flex gap-1">
+              <input type="number" min={9} max={14} value={startHour} onChange={(e) => setStartHour(Number(e.target.value))} className="w-1/2 rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
+              <input type="number" min={0} max={55} step={5} value={startMin} onChange={(e) => setStartMin(Number(e.target.value))} className="w-1/2 rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Cutoff (HH:MM)</label>
+            <div className="flex gap-1">
+              <input type="number" min={10} max={15} value={endHour} onChange={(e) => setEndHour(Number(e.target.value))} className="w-1/2 rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
+              <input type="number" min={0} max={55} step={5} value={endMin} onChange={(e) => setEndMin(Number(e.target.value))} className="w-1/2 rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Max Trades/Day</label>
+            <input type="number" min={1} max={10} value={maxTradesPerDay} onChange={(e) => setMaxTradesPerDay(Number(e.target.value) || 1)} className="w-full rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Body Min Frac</label>
+            <input type="number" step={0.05} min={0.15} max={0.9} value={vwapBodyPct} onChange={(e) => setVwapBodyPct(Number(e.target.value))} className="w-full rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Close Top Frac</label>
+            <input type="number" step={0.05} min={0.1} max={0.6} value={closeTopPct} onChange={(e) => setCloseTopPct(Number(e.target.value))} className="w-full rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Max ATR Extend</label>
+            <input type="number" step={0.2} min={1} max={6} value={maxExtendAtr} onChange={(e) => setMaxExtendAtr(Number(e.target.value))} className="w-full rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Max RSI</label>
+            <input type="number" min={55} max={90} value={rsiMaxBuy} onChange={(e) => setRsiMaxBuy(Number(e.target.value))} className="w-full rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">R:R Ratio</label>
+            <input type="number" step={0.25} min={1} max={5} value={rrRatio} onChange={(e) => setRrRatio(Number(e.target.value))} className="w-full rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Min / Max SL</label>
+            <div className="flex gap-1">
+              <input type="number" min={2} value={minSlPts} onChange={(e) => setMinSlPts(Number(e.target.value))} className="w-1/2 rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
+              <input type="number" min={8} value={maxSlPts} onChange={(e) => setMaxSlPts(Number(e.target.value))} className="w-1/2 rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Lot Size</label>
+            <input type="number" min={1} value={lotSize} onChange={(e) => setLotSize(Number(e.target.value) || 65)} className="w-full rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
+          </div>
+          <div className="col-span-2 flex flex-wrap items-center gap-3 pt-4 text-xs text-gray-300">
+            <label className="flex items-center gap-1.5">
+              <input type="checkbox" checked={allowWickCut} onChange={(e) => setAllowWickCut(e.target.checked)} className="accent-emerald-500" />
+              Wick Cut
+            </label>
+            <label className="flex items-center gap-1.5">
+              <input type="checkbox" checked={allowVwapBounce} onChange={(e) => setAllowVwapBounce(e.target.checked)} className="accent-emerald-500" />
+              VWAP Bounce
+            </label>
+            <label className="flex items-center gap-1.5">
+              <input type="checkbox" checked={useBreakeven} onChange={(e) => setUseBreakeven(e.target.checked)} className="accent-emerald-500" />
+              +1R BE Lock
+            </label>
+            <label className="flex items-center gap-1.5 text-amber-300 font-medium">
+              <input type="checkbox" checked={stopAfterFirstWin} onChange={(e) => setStopAfterFirstWin(e.target.checked)} className="accent-amber-500" />
+              Stop After 1st Win (Max 2 Only If 1st Fails)
+            </label>
+          </div>
+        </div>
+      </div>
+
+      {error && (
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300">
+          {error}
+        </div>
+      )}
+
+      {result && result.summary.skipped_due_to_batch_limit ? (
+        <div className="flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-300">
+          <CheckSquare className="h-4 w-4 shrink-0" />
+          <span>
+            Batch limit reached: <strong>{result.summary.skipped_due_to_batch_limit}</strong> remaining uncached contracts were deferred. Click <strong>Run Next Batch</strong> (or resume tomorrow if daily quota is full) to cache and test the rest!
+          </span>
+        </div>
+      ) : null}
+
+      {/* Results Section */}
+      {result && (
+        <>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            <div className="rounded-xl border border-gray-800 bg-[#111827] p-3.5">
+              <div className="text-[11px] text-gray-400">Total Trades</div>
+              <div className="mt-1 text-xl font-bold text-white">{result.summary.total_trades}</div>
+              <div className="text-[11px] text-gray-500">
+                {result.summary.winning_trades}W / {result.summary.losing_trades}L
+              </div>
+            </div>
+            <div className="rounded-xl border border-gray-800 bg-[#111827] p-3.5">
+              <div className="text-[11px] text-gray-400">Win Rate</div>
+              <div className="mt-1 text-xl font-bold text-emerald-400">{result.summary.win_rate}%</div>
+              <div className="text-[11px] text-gray-500">{result.summary.contracts_tested} day-contracts</div>
+            </div>
+            <div className="rounded-xl border border-gray-800 bg-[#111827] p-3.5">
+              <div className="text-[11px] text-gray-400">Net Points</div>
+              <div className={`mt-1 text-xl font-bold ${result.summary.net_points >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {result.summary.net_points >= 0 ? '+' : ''}{result.summary.net_points}
+              </div>
+              <div className="text-[11px] text-gray-500">Option pts</div>
+            </div>
+            <div className="rounded-xl border border-gray-800 bg-[#111827] p-3.5">
+              <div className="text-[11px] text-gray-400">Net P&amp;L</div>
+              <div className={`mt-1 text-xl font-bold ${result.summary.net_pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                ₹{result.summary.net_pnl.toLocaleString('en-IN')}
+              </div>
+              <div className="text-[11px] text-gray-500">Lot {lotSize}</div>
+            </div>
+            <div className="rounded-xl border border-gray-800 bg-[#111827] p-3.5">
+              <div className="text-[11px] text-gray-400">Max Drawdown</div>
+              <div className="mt-1 text-xl font-bold text-rose-400">
+                ₹{result.summary.max_drawdown.toLocaleString('en-IN')}
+              </div>
+              <div className="text-[11px] text-gray-500">Peak-to-trough</div>
+            </div>
+            <div className="rounded-xl border border-gray-800 bg-[#111827] p-3.5">
+              <div className="text-[11px] text-gray-400">Profit Factor</div>
+              <div className="mt-1 text-xl font-bold text-amber-400">{result.summary.profit_factor}</div>
+              <div className="text-[11px] text-gray-500">
+                Cache {result.summary.cache_hits} / API {result.summary.api_calls}
+              </div>
+            </div>
+          </div>
+
+          {/* Setup Breakdown Metrics */}
+          {result.setup_breakdown && result.setup_breakdown.length > 0 && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {result.setup_breakdown.map((sb) => (
+                <div
+                  key={sb.setup}
+                  className="flex items-center justify-between rounded-xl border border-gray-800 bg-[#111827] px-4 py-3"
+                >
+                  <div>
+                    <div className="text-xs font-bold text-amber-300">{sb.setup}</div>
+                    <div className="text-[11px] text-gray-400">
+                      {sb.trades} trades ({sb.wins}W / {sb.losses}L) • WR{' '}
+                      <span className="font-semibold text-white">{sb.win_rate}%</span>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div
+                      className={`text-sm font-bold font-mono ${
+                        sb.net_points >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {sb.net_points >= 0 ? '+' : ''}
+                      {sb.net_points} pts
+                    </div>
+                    <div className="text-[11px] text-gray-400 font-mono">
+                      ₹{sb.net_pnl.toLocaleString('en-IN')}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Interactive Candlestick Chart */}
+          <div className="rounded-xl border border-gray-800 bg-[#111827] p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-3">
+                <select
+                  value={activeChartKey}
+                  onChange={(e) => setActiveChartKey(e.target.value)}
+                  className="rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-1.5 text-xs font-semibold text-amber-400"
+                >
+                  {result.contracts.map((c) => {
+                    const key = `${c.date ?? ''}|${c.symbol}`;
+                    return (
+                      <option key={key} value={key}>
+                        {c.date} • {c.strike} {c.option_type} ({c.candle_count} bars, {c.trade_count} trades){c.from_cache ? ' [Cached]' : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+
+                <div className="flex rounded-lg border border-gray-700 bg-[#0B0F19] p-0.5 text-[11px]">
+                  <button
+                    onClick={() => setChartWindow('FULL')}
+                    className={`rounded px-2.5 py-1 font-semibold ${chartWindow === 'FULL' ? 'bg-amber-500 text-gray-950' : 'text-gray-400'}`}
+                  >
+                    Full Day (09:15–15:30)
+                  </button>
+                  <button
+                    onClick={() => setChartWindow('MORNING')}
+                    className={`rounded px-2.5 py-1 font-semibold ${chartWindow === 'MORNING' ? 'bg-amber-500 text-gray-950' : 'text-gray-400'}`}
+                  >
+                    Morning (09:15–12:00)
+                  </button>
+                </div>
+
+                <label className="flex items-center gap-1.5 text-xs text-gray-300">
+                  <input
+                    type="checkbox"
+                    checked={showRefEma}
+                    onChange={(e) => setShowRefEma(e.target.checked)}
+                    className="accent-cyan-400"
+                  />
+                  Show Ref EMA 9
+                </label>
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  onClick={handleDownloadCandlesCsv}
+                  disabled={!activeContractResult}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-1.5 text-xs font-semibold text-gray-200 hover:border-amber-500/50"
+                >
+                  <Download className="h-3.5 w-3.5 text-amber-400" /> Candles + Indicators CSV
+                </button>
+                <button
+                  onClick={handleDownloadTradesCsv}
+                  disabled={result.trades.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-1.5 text-xs font-semibold text-gray-200 hover:border-emerald-500/50"
+                >
+                  <Download className="h-3.5 w-3.5 text-emerald-400" /> Trade Log CSV
+                </button>
+              </div>
+            </div>
+
+            <div ref={chartContainerRef} className="w-full overflow-hidden rounded-lg border border-gray-800" />
+          </div>
+
+          {/* Trade Log Table */}
+          <div className="rounded-xl border border-gray-800 bg-[#111827] p-4">
+            <div className="mb-3 text-xs font-semibold uppercase tracking-wider text-gray-400">
+              Trade-by-Trade Log ({result.trades.length})
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-gray-800 text-[11px] uppercase text-gray-400">
+                  <tr>
+                    <th className="py-2 pr-3">Expiry</th>
+                    <th className="py-2 pr-3">Strike / Contract</th>
+                    <th className="py-2 pr-3">Setup</th>
+                    <th className="py-2 pr-3">Entry Time</th>
+                    <th className="py-2 pr-3 text-right">Entry</th>
+                    <th className="py-2 pr-3 text-right">SL / TP</th>
+                    <th className="py-2 pr-3">Exit Time</th>
+                    <th className="py-2 pr-3 text-right">Exit</th>
+                    <th className="py-2 pr-3">Reason</th>
+                    <th className="py-2 pr-3 text-right">Pts</th>
+                    <th className="py-2 text-right">P&amp;L (₹)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-800/60">
+                  {result.trades.length === 0 ? (
+                    <tr>
+                      <td colSpan={11} className="py-6 text-center text-gray-500">
+                        No trades triggered for the selected days &amp; parameters.
+                      </td>
+                    </tr>
+                  ) : (
+                    result.trades.map((t, idx) => (
+                      <tr key={`${t.option_symbol}-${t.entry_ts}-${idx}`} className="hover:bg-gray-800/40">
+                        <td className="py-2 pr-3 text-gray-300">{t.expiry_date}</td>
+                        <td className="py-2 pr-3 font-mono text-amber-300">
+                          {t.strike ?? '-'} {t.option_type}
+                        </td>
+                        <td className="py-2 pr-3 text-gray-300">{t.setup}</td>
+                        <td className="py-2 pr-3 text-gray-300">{t.entry_time}</td>
+                        <td className="py-2 pr-3 text-right font-mono text-gray-100">{t.entry_price}</td>
+                        <td className="py-2 pr-3 text-right font-mono text-gray-400">
+                          {t.sl_price} / {t.target_price}
+                        </td>
+                        <td className="py-2 pr-3 text-gray-300">{t.exit_time}</td>
+                        <td className="py-2 pr-3 text-right font-mono text-gray-100">{t.exit_price}</td>
+                        <td className="py-2 pr-3 text-gray-300">{t.exit_reason}</td>
+                        <td className={`py-2 pr-3 text-right font-mono font-semibold ${t.points >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {t.points >= 0 ? '+' : ''}{t.points}
+                        </td>
+                        <td className={`py-2 text-right font-mono font-bold ${t.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {t.pnl >= 0 ? '+' : ''}₹{t.pnl.toLocaleString('en-IN')}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+};

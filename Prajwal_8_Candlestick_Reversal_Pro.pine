@@ -1,0 +1,150 @@
+//@version=6
+indicator("Prajwal 8 Candlestick Reversals + Confirmation", overlay=true, max_labels_count=500, max_lines_count=200)
+
+// ============================================================================
+// Institutional / Steve Nison & Thomas Bulkowski Definitions + Confirmation
+// 1. Hammer            5. Bullish Engulfing
+// 2. Hanging Man       6. Bearish Engulfing
+// 3. Inverted Hammer   7. Morning Star
+// 4. Shooting Star     8. Evening Star
+// ============================================================================
+
+emaLen        = input.int(13, "Trend Context EMA", minval=5, maxval=50)
+swingLookback = input.int(6, "Swing High/Low Lookback", minval=3, maxval=20)
+wickRatio     = input.float(2.0, "Min Wick-to-Body Ratio (Hammer/Star)", minval=1.5, step=0.25)
+maxOppWick    = input.float(0.5, "Max Opposite Wick-to-Body Ratio", minval=0.1, maxval=1.0, step=0.1)
+maxSmallBody  = input.float(0.35, "Max Body Fraction for Single-Bar Patterns", minval=0.15, maxval=0.5, step=0.05)
+confirmBars   = input.int(2, "Confirmation Window (Bars)", minval=1, maxval=3)
+rrRatio       = input.float(1.5, "Risk-to-Reward Ratio", minval=1.0, step=0.5)
+showPatterns  = input.bool(true, "Show Raw Pattern Labels")
+showEntries   = input.bool(true, "Show Confirmed BUY CALL / BUY PUT Signals")
+showEma       = input.bool(true, "Show Trend EMA")
+
+// --- Core Candle Anatomy ---
+rng       = math.max(high - low, syminfo.mintick)
+body      = math.abs(close - open)
+effBody   = math.max(body, rng * 0.05)
+upperWick = high - math.max(open, close)
+lowerWick = math.min(open, close) - low
+isGreen   = close > open
+isRed     = close < open
+
+// --- Trend Context (Prior Trend Required for Reversals) ---
+emaTrend    = ta.ema(close, emaLen)
+recentLow   = ta.lowest(low, swingLookback)
+recentHigh  = ta.highest(high, swingLookback)
+inDowntrend = close < emaTrend or low <= recentLow
+inUptrend   = close > emaTrend or high >= recentHigh
+
+plot(showEma ? emaTrend : na, "Trend EMA", color=color.new(color.aqua, 20), linewidth=1)
+
+// --- 1-4: Single-Candle Patterns ---
+smallBody       = body <= maxSmallBody * rng
+hammerShape     = (lowerWick >= wickRatio * effBody) and (upperWick <= body * maxOppWick) and smallBody
+starShape       = (upperWick >= wickRatio * effBody) and (lowerWick <= body * maxOppWick) and smallBody
+
+isHammer        = inDowntrend and hammerShape
+isHangingMan    = inUptrend and hammerShape
+isInvHammer     = inDowntrend and starShape
+isShootingStar  = inUptrend and starShape
+
+// --- 5-6: Two-Candle Engulfing Patterns ---
+isBullEngulf = inDowntrend[1] and (close[1] < open[1]) and isGreen and (body > body[1]) and (open <= close[1]) and (close >= open[1])
+isBearEngulf = inUptrend[1] and (close[1] > open[1]) and isRed and (body > body[1]) and (open >= close[1]) and (close <= open[1])
+
+// --- 7-8: Three-Candle Star Patterns ---
+longFirstRed   = (close[2] < open[2]) and (body[2] >= 0.50 * rng[2])
+longFirstGreen = (close[2] > open[2]) and (body[2] >= 0.50 * rng[2])
+smallMidStar   = body[1] <= 0.35 * body[2]
+midBar1        = (open[2] + close[2]) / 2.0
+
+isMorningStar  = inDowntrend[2] and longFirstRed and smallMidStar and isGreen and (close >= midBar1)
+isEveningStar  = inUptrend[2] and longFirstGreen and smallMidStar and isRed and (close <= midBar1)
+
+// --- Aggregate Raw Pattern Signals ---
+bullPatternName = isMorningStar ? "MORNING STAR" : isBullEngulf ? "BULL ENGULF" : isHammer ? "HAMMER" : isInvHammer ? "INV HAMMER" : ""
+bearPatternName = isEveningStar ? "EVENING STAR" : isBearEngulf ? "BEAR ENGULF" : isShootingStar ? "SHOOTING STAR" : isHangingMan ? "HANGING MAN" : ""
+
+hasBullPattern = bullPatternName != ""
+hasBearPattern = bearPatternName != ""
+
+if showPatterns and barstate.isconfirmed
+    if hasBullPattern
+        label.new(bar_index, low, bullPatternName, style=label.style_label_up, color=color.new(color.teal, 15), textcolor=color.white, size=size.tiny)
+    if hasBearPattern
+        label.new(bar_index, high, bearPatternName, style=label.style_label_down, color=color.new(color.maroon, 15), textcolor=color.white, size=size.tiny)
+
+// --- Mandatory Next-Candle Confirmation Engine (Zero Repainting) ---
+var float  pendBullHigh = na
+var float  pendBullLow  = na
+var int    pendBullAge  = 0
+var string pendBullName = ""
+
+var float  pendBearLow  = na
+var float  pendBearHigh = na
+var int    pendBearAge  = 0
+var string pendBearName = ""
+
+bool buyCallConfirmed = false
+bool buyPutConfirmed  = false
+string confirmedText  = ""
+
+if barstate.isconfirmed
+    // Check Bullish Confirmation FIRST on existing pending pattern
+    if not na(pendBullHigh)
+        pendBullAge += 1
+        if isGreen and close > pendBullHigh
+            buyCallConfirmed := true
+            confirmedText := "BUY CALL\n(" + pendBullName + ")"
+            pendBullHigh := na
+            pendBullLow  := na
+            pendBullAge  := 0
+        else if pendBullAge >= confirmBars or close < pendBullLow
+            pendBullHigh := na
+            pendBullLow  := na
+            pendBullAge  := 0
+
+    // Check Bearish Confirmation FIRST on existing pending pattern
+    if not na(pendBearLow)
+        pendBearAge += 1
+        if isRed and close < pendBearLow
+            buyPutConfirmed := true
+            confirmedText := "BUY PUT\n(" + pendBearName + ")"
+            pendBearLow  := na
+            pendBearHigh := na
+            pendBearAge  := 0
+        else if pendBearAge >= confirmBars or close > pendBearHigh
+            pendBearLow  := na
+            pendBearHigh := na
+            pendBearAge  := 0
+
+    // Arm new pending pattern if closed on this bar
+    if hasBullPattern and not buyCallConfirmed
+        pendBullHigh := high
+        pendBullLow  := low
+        pendBullAge  := 0
+        pendBullName := bullPatternName
+
+    if hasBearPattern and not buyPutConfirmed
+        pendBearLow  := low
+        pendBearHigh := high
+        pendBearAge  := 0
+        pendBearName := bearPatternName
+
+    if showEntries and buyCallConfirmed
+        sl = nz(pendBullLow, low)
+        risk = math.max(close - sl, rng * 0.5)
+        tgt = close + rrRatio * risk
+        label.new(bar_index, low - rng * 0.4, confirmedText + "\nEntry: " + str.tostring(close, format.mintick) + "\nSL: " + str.tostring(close - risk, format.mintick) + " | Tgt: " + str.tostring(tgt, format.mintick), style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
+
+    if showEntries and buyPutConfirmed
+        sl = nz(pendBearHigh, high)
+        risk = math.max(sl - close, rng * 0.5)
+        tgt = close - rrRatio * risk
+        label.new(bar_index, high + rng * 0.4, confirmedText + "\nEntry: " + str.tostring(close, format.mintick) + "\nSL: " + str.tostring(close + risk, format.mintick) + " | Tgt: " + str.tostring(tgt, format.mintick), style=label.style_label_down, color=color.red, textcolor=color.white, size=size.small)
+
+plotshape(buyCallConfirmed, title="Confirmed BUY CALL", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.small)
+plotshape(buyPutConfirmed, title="Confirmed BUY PUT", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.small)
+
+alertcondition(buyCallConfirmed, title="BUY CALL (Confirmed Reversal)", message="Prajwal 8-Pattern: Confirmed BUY CALL reversal signal!")
+alertcondition(buyPutConfirmed, title="BUY PUT (Confirmed Reversal)", message="Prajwal 8-Pattern: Confirmed BUY PUT reversal signal!")

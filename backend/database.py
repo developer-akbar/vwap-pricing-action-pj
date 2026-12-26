@@ -1,0 +1,435 @@
+"""SQLite3 persistence for Fyers tokens, backtest runs, and live/paper trade logs."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+DB_PATH = Path(__file__).resolve().parent / "prajwal_algo.db"
+
+
+@contextmanager
+def get_conn() -> Iterator[sqlite3.Connection]:
+    """Yield a sqlite3 connection with Row factory and auto-commit."""
+    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def init_db() -> None:
+    """Create required tables if they do not exist."""
+    with get_conn() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS fyers_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                app_id TEXT NOT NULL DEFAULT '',
+                secret_key TEXT NOT NULL DEFAULT '',
+                redirect_uri TEXT NOT NULL DEFAULT 'http://127.0.0.1:8000/api/fyers/callback',
+                access_token TEXT NOT NULL DEFAULT '',
+                token_updated_at TEXT DEFAULT NULL,
+                profile_name TEXT DEFAULT NULL
+            );
+
+            INSERT OR IGNORE INTO fyers_config (id) VALUES (1);
+
+            CREATE TABLE IF NOT EXISTS backtest_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                underlying TEXT NOT NULL,
+                data_source TEXT NOT NULL,
+                params_json TEXT NOT NULL,
+                summary_json TEXT NOT NULL,
+                equity_curve_json TEXT NOT NULL,
+                monthly_pnl_json TEXT NOT NULL,
+                trades_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS live_trades (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                underlying TEXT NOT NULL,
+                option_symbol TEXT NOT NULL,
+                side TEXT NOT NULL,
+                trigger_setup TEXT NOT NULL,
+                entry_time TEXT NOT NULL,
+                entry_spot REAL NOT NULL,
+                entry_option_price REAL NOT NULL,
+                sl_spot REAL NOT NULL,
+                target_spot REAL NOT NULL,
+                trailing_sl_spot REAL NOT NULL,
+                exit_time TEXT DEFAULT NULL,
+                exit_spot REAL DEFAULT NULL,
+                exit_option_price REAL DEFAULT NULL,
+                exit_reason TEXT DEFAULT NULL,
+                qty INTEGER NOT NULL,
+                net_pnl REAL DEFAULT 0.0,
+                status TEXT NOT NULL DEFAULT 'OPEN',
+                order_id TEXT DEFAULT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS option_candles_cache (
+                option_symbol TEXT NOT NULL,
+                trade_date TEXT NOT NULL,
+                data_source TEXT NOT NULL,
+                candles_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (option_symbol, trade_date)
+            );
+
+            CREATE TABLE IF NOT EXISTS expired_fno_cache (
+                option_symbol TEXT NOT NULL,
+                resolution TEXT NOT NULL,
+                range_from TEXT NOT NULL,
+                range_to TEXT NOT NULL,
+                candles_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (option_symbol, resolution, range_from, range_to)
+            );
+
+            CREATE TABLE IF NOT EXISTS expired_fno_daily_cache (
+                option_symbol TEXT NOT NULL,
+                resolution TEXT NOT NULL,
+                trade_date TEXT NOT NULL,
+                candles_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (option_symbol, resolution, trade_date)
+            );
+
+            CREATE TABLE IF NOT EXISTS fyers_daily_api_usage (
+                usage_date TEXT PRIMARY KEY,
+                request_count INTEGER NOT NULL DEFAULT 0
+            );
+            """
+        )
+
+
+def get_fyers_config() -> dict[str, Any]:
+    """Return the stored Fyers configuration."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM fyers_config WHERE id = 1").fetchone()
+        return dict(row) if row else {}
+
+
+def update_fyers_credentials(app_id: str, secret_key: str, redirect_uri: str) -> dict[str, Any]:
+    """Persist Fyers app credentials."""
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE fyers_config
+            SET app_id = ?, secret_key = ?, redirect_uri = ?
+            WHERE id = 1
+            """,
+            (app_id.strip(), secret_key.strip(), redirect_uri.strip()),
+        )
+    return get_fyers_config()
+
+
+def save_fyers_token(access_token: str, profile_name: str | None = None) -> dict[str, Any]:
+    """Persist Fyers daily access token."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE fyers_config
+            SET access_token = ?, token_updated_at = ?, profile_name = COALESCE(?, profile_name)
+            WHERE id = 1
+            """,
+            (access_token.strip(), now_iso, profile_name),
+        )
+    return get_fyers_config()
+
+
+def save_backtest_run(
+    underlying: str,
+    data_source: str,
+    params: dict[str, Any],
+    summary: dict[str, Any],
+    equity_curve: list[dict[str, Any]],
+    monthly_pnl: list[dict[str, Any]],
+    trades: list[dict[str, Any]],
+) -> int:
+    """Save a completed backtest run and return its ID."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO backtest_runs (
+                created_at, underlying, data_source, params_json,
+                summary_json, equity_curve_json, monthly_pnl_json, trades_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                now_iso,
+                underlying,
+                data_source,
+                json.dumps(params),
+                json.dumps(summary),
+                json.dumps(equity_curve),
+                json.dumps(monthly_pnl),
+                json.dumps(trades),
+            ),
+        )
+        return int(cur.lastrowid)
+
+
+def get_latest_backtest_run() -> dict[str, Any] | None:
+    """Return the most recent backtest run, or None if none exists."""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM backtest_runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if not row:
+            return None
+        return {
+            "id": row["id"],
+            "created_at": row["created_at"],
+            "underlying": row["underlying"],
+            "data_source": row["data_source"],
+            "params": json.loads(row["params_json"]),
+            "summary": json.loads(row["summary_json"]),
+            "equity_curve": json.loads(row["equity_curve_json"]),
+            "monthly_pnl": json.loads(row["monthly_pnl_json"]),
+            "trades": json.loads(row["trades_json"]),
+        }
+
+
+def insert_live_trade(trade: dict[str, Any]) -> int:
+    """Insert a new live or paper trade."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO live_trades (
+                created_at, mode, underlying, option_symbol, side, trigger_setup,
+                entry_time, entry_spot, entry_option_price, sl_spot, target_spot,
+                trailing_sl_spot, qty, status, order_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                now_iso,
+                trade["mode"],
+                trade["underlying"],
+                trade["option_symbol"],
+                trade["side"],
+                trade["trigger_setup"],
+                trade["entry_time"],
+                trade["entry_spot"],
+                trade["entry_option_price"],
+                trade["sl_spot"],
+                trade["target_spot"],
+                trade["trailing_sl_spot"],
+                trade["qty"],
+                trade.get("status", "OPEN"),
+                trade.get("order_id"),
+            ),
+        )
+        return int(cur.lastrowid)
+
+
+def close_live_trade(
+    trade_id: int,
+    exit_time: str,
+    exit_spot: float,
+    exit_option_price: float,
+    exit_reason: str,
+    net_pnl: float,
+) -> None:
+    """Close an open live/paper trade."""
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE live_trades
+            SET exit_time = ?, exit_spot = ?, exit_option_price = ?,
+                exit_reason = ?, net_pnl = ?, status = 'CLOSED'
+            WHERE id = ?
+            """,
+            (exit_time, exit_spot, exit_option_price, exit_reason, net_pnl, trade_id),
+        )
+
+
+def update_live_trade_trailing_sl(trade_id: int, trailing_sl_spot: float) -> None:
+    """Update the trailing SL of an open live/paper trade."""
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE live_trades SET trailing_sl_spot = ? WHERE id = ?",
+            (trailing_sl_spot, trade_id),
+        )
+
+
+def list_live_trades(limit: int = 100) -> list[dict[str, Any]]:
+    """Return recent live/paper trades ordered newest first."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM live_trades ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_open_live_trades() -> list[dict[str, Any]]:
+    """Return all currently OPEN live/paper trades."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM live_trades WHERE status = 'OPEN' ORDER BY id ASC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_cached_option_candles(option_symbol: str, trade_date: str) -> dict[str, Any] | None:
+    """Return cached option 5m candles from SQLite, or None if not cached."""
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT data_source, candles_json
+            FROM option_candles_cache
+            WHERE option_symbol = ? AND trade_date = ?
+            """,
+            (option_symbol, trade_date),
+        ).fetchone()
+        if not row:
+            return None
+        return {
+            "data_source": row["data_source"],
+            "candles": json.loads(row["candles_json"]),
+        }
+
+
+def save_cached_option_candles(
+    option_symbol: str,
+    trade_date: str,
+    data_source: str,
+    candles: list[dict[str, Any]],
+) -> None:
+    """Persist fetched option 5m candles in SQLite."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO option_candles_cache (
+                option_symbol, trade_date, data_source, candles_json, created_at
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (option_symbol, trade_date, data_source, json.dumps(candles), now_iso),
+        )
+
+
+def get_cached_expired_fno(
+    option_symbol: str, resolution: str, range_from: str, range_to: str
+) -> list[dict[str, Any]] | None:
+    """Return cached expired F&O candles (with OI/Greeks) for an exact span, or None."""
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT candles_json FROM expired_fno_cache
+            WHERE option_symbol = ? AND resolution = ? AND range_from = ? AND range_to = ?
+            """,
+            (option_symbol, resolution, range_from, range_to),
+        ).fetchone()
+        if not row:
+            return None
+        return json.loads(row["candles_json"])
+
+
+def save_cached_expired_fno(
+    option_symbol: str,
+    resolution: str,
+    range_from: str,
+    range_to: str,
+    candles: list[dict[str, Any]],
+) -> None:
+    """Save fetched expired F&O candles into local SQLite cache."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO expired_fno_cache (
+                option_symbol, resolution, range_from, range_to, candles_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (option_symbol, resolution, range_from, range_to, json.dumps(candles), now_iso),
+        )
+
+
+def get_fyers_daily_usage(usage_date: str) -> int:
+    """Return number of uncached Fyers expired F&O requests made on usage_date (YYYY-MM-DD)."""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT request_count FROM fyers_daily_api_usage WHERE usage_date = ?",
+            (usage_date,),
+        ).fetchone()
+        return int(row["request_count"]) if row else 0
+
+
+def increment_fyers_daily_usage(usage_date: str, delta: int = 1) -> int:
+    """Increment and return today's Fyers expired F&O request count."""
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO fyers_daily_api_usage (usage_date, request_count)
+            VALUES (?, ?)
+            ON CONFLICT(usage_date) DO UPDATE SET request_count = request_count + excluded.request_count
+            """,
+            (usage_date, delta),
+        )
+        row = conn.execute(
+            "SELECT request_count FROM fyers_daily_api_usage WHERE usage_date = ?",
+            (usage_date,),
+        ).fetchone()
+        return int(row["request_count"]) if row else delta
+
+
+def get_cached_expired_daily(
+    option_symbol: str, resolution: str, trade_date: str
+) -> list[dict[str, Any]] | None:
+    """Return cached full-day expired option candles for a single trading date, or None."""
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT candles_json FROM expired_fno_daily_cache
+            WHERE option_symbol = ? AND resolution = ? AND trade_date = ?
+            """,
+            (option_symbol, resolution, trade_date),
+        ).fetchone()
+        if not row:
+            return None
+        return json.loads(row["candles_json"])
+
+
+def save_cached_expired_daily(
+    option_symbol: str,
+    resolution: str,
+    trade_date: str,
+    candles: list[dict[str, Any]],
+) -> None:
+    """Persist full-day expired option candles for a single trading date."""
+    if not candles:
+        return
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO expired_fno_daily_cache (
+                option_symbol, resolution, trade_date, candles_json, created_at
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (option_symbol, resolution, trade_date, json.dumps(candles), now_iso),
+        )
+
+
+def list_cached_expired_daily_keys(resolution: str) -> set[tuple[str, str]]:
+    """Return set of (option_symbol, trade_date) already cached for resolution."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT option_symbol, trade_date FROM expired_fno_daily_cache WHERE resolution = ?",
+            (resolution,),
+        ).fetchall()
+        return {(str(r["option_symbol"]), str(r["trade_date"])) for r in rows}

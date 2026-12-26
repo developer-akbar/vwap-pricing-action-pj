@@ -1,0 +1,299 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  BookOpen,
+  CandlestickChart,
+  History,
+  LayoutDashboard,
+  Radio,
+  ShieldCheck,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
+import { api } from './api';
+import { ChartInspector } from './components/ChartInspector';
+import { DashboardBacktest } from './components/DashboardBacktest';
+import { ExpiredOptionsBacktester } from './components/ExpiredOptionsBacktester';
+import { FyersSetupManual } from './components/FyersSetupManual';
+import { LiveScanner } from './components/LiveScanner';
+import type {
+  BacktestParams,
+  BacktestResponse,
+  BacktestTrade,
+  FyersStatus,
+  TradeMode,
+  UnderlyingSymbol,
+} from './types';
+
+type PageId = 'DASHBOARD' | 'CHART' | 'EXPIRED_BT' | 'SCANNER' | 'SETUP';
+
+export function App() {
+  const [page, setPage] = useState<PageId>('DASHBOARD');
+  const [activeFuturesSymbol, setActiveFuturesSymbol] = useState<string>('NSE:NIFTY26DECFUT');
+  const [underlying, setUnderlying] = useState<UnderlyingSymbol>('NSE:NIFTY26DECFUT');
+  const [mode, setMode] = useState<TradeMode>('PAPER');
+  const [fyersStatus, setFyersStatus] = useState<FyersStatus | null>(null);
+  const [backtest, setBacktest] = useState<BacktestResponse | null>(null);
+  const [loadingBt, setLoadingBt] = useState(false);
+  const [btProgress, setBtProgress] = useState<{ percent: number; message: string } | null>(null);
+  const [btError, setBtError] = useState<string | null>(null);
+
+  const [params, setParams] = useState<BacktestParams>({
+    underlying: 'NSE:NIFTY26DECFUT',
+    capital: 100000,
+    max_trades_per_day: 1,
+    max_daily_loss_pct: 2.0,
+    risk_per_trade_pct: 1.0,
+    risk_reward_ratio: 1.5,
+    lot_size: 65,
+    atm_delta: 0.5,
+    round_trip_cost: 65,
+    strategy_id: 'AG_VWAP_PA',
+    start_date: null,
+    end_date: null,
+  });
+
+  const [selectedDate, setSelectedDate] = useState<string>('');
+  const [selectedTrade, setSelectedTrade] = useState<BacktestTrade | null>(null);
+
+  useEffect(() => {
+    api
+      .getFyersStatus()
+      .then((st) => {
+        setFyersStatus(st);
+        if (st.active_nifty_futures) {
+          setActiveFuturesSymbol(st.active_nifty_futures);
+          setUnderlying(st.active_nifty_futures);
+          setParams((prev) => ({ ...prev, underlying: st.active_nifty_futures! }));
+        }
+      })
+      .catch(() => { });
+    setLoadingBt(true);
+    api
+      .getLatestBacktest()
+      .then((res) => {
+        setBacktest(res);
+        if (res.equity_curve.length > 0) {
+          setSelectedDate(res.equity_curve[res.equity_curve.length - 1].date);
+        }
+      })
+      .finally(() => setLoadingBt(false));
+  }, []);
+
+  const handleUnderlyingChange = (sym: UnderlyingSymbol) => {
+    setUnderlying(sym);
+    const defaultLot = sym.includes('BANK') ? 30 : 65;
+    setParams((prev) => ({ ...prev, underlying: sym, lot_size: defaultLot }));
+  };
+
+  const handleRunBacktest = async () => {
+    setLoadingBt(true);
+    setBtError(null);
+    setBtProgress({ percent: 2, message: 'Starting backtest...' });
+    try {
+      await api.runBacktest({ ...params, underlying });
+      const pollInterval = setInterval(async () => {
+        try {
+          const prog = await api.getBacktestProgress();
+          setBtProgress({ percent: prog.percent, message: prog.message });
+          if (prog.status === 'completed') {
+            clearInterval(pollInterval);
+            const res = await api.getLatestBacktest();
+            setBacktest(res);
+            if (res.trades.length > 0) {
+              setSelectedDate(res.trades[res.trades.length - 1].date);
+            } else if (res.equity_curve.length > 0) {
+              setSelectedDate(res.equity_curve[res.equity_curve.length - 1].date);
+            }
+            setLoadingBt(false);
+            setBtProgress(null);
+          } else if (prog.status === 'error') {
+            clearInterval(pollInterval);
+            setBtError(prog.message || 'Backtest failed');
+            setLoadingBt(false);
+            setBtProgress(null);
+          }
+        } catch (err) {
+          clearInterval(pollInterval);
+          setBtError(err instanceof Error ? err.message : 'Progress polling failed');
+          setLoadingBt(false);
+          setBtProgress(null);
+        }
+      }, 1500);
+    } catch (err) {
+      setBtError(err instanceof Error ? err.message : 'Failed to start backtest');
+      setLoadingBt(false);
+      setBtProgress(null);
+    }
+  };
+
+  const handleModeToggle = async (newMode: TradeMode) => {
+    setMode(newMode);
+    await api.setScannerMode(newMode, underlying).catch(() => { });
+  };
+
+  const handleViewOnChart = (trade: BacktestTrade) => {
+    setSelectedTrade(trade);
+    setSelectedDate(trade.date);
+    setPage('CHART');
+  };
+
+  const availableDates = useMemo(() => {
+    if (!backtest?.equity_curve) return [];
+    return [...backtest.equity_curve.map((e) => e.date)].reverse();
+  }, [backtest]);
+
+  const navItems: { id: PageId; label: string; icon: React.ReactNode }[] = [
+    { id: 'DASHBOARD', label: 'Backtest Lab', icon: <LayoutDashboard className="h-4 w-4" /> },
+    { id: 'CHART', label: 'Chart Inspector', icon: <CandlestickChart className="h-4 w-4" /> },
+    { id: 'EXPIRED_BT', label: 'Expired Options', icon: <History className="h-4 w-4" /> },
+    { id: 'SCANNER', label: 'Live Scanner', icon: <Radio className="h-4 w-4" /> },
+    { id: 'SETUP', label: 'Fyers & Manual', icon: <BookOpen className="h-4 w-4" /> },
+  ];
+
+  return (
+    <div className="flex min-h-screen bg-[#0B0F19] text-gray-100">
+      {/* Left Sidebar */}
+      <aside className="flex w-60 shrink-0 flex-col border-r border-gray-800 bg-[#111827]">
+        <div className="border-b border-gray-800 px-4 py-4">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
+              <Activity className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold tracking-tight text-white">Prajwal Algo</div>
+              <div className="text-[11px] font-medium text-amber-400">VWAP &amp; Price Action</div>
+            </div>
+          </div>
+        </div>
+
+        <nav className="flex-1 space-y-1 p-3">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              onClick={() => setPage(item.id)}
+              className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-xs font-medium transition ${page === item.id
+                ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                : 'text-gray-400 hover:bg-gray-800/60 hover:text-gray-100'
+                }`}
+            >
+              {item.icon}
+              {item.label}
+            </button>
+          ))}
+        </nav>
+
+        <div className="border-t border-gray-800 p-4 text-[11px] text-gray-400">
+          <div className="flex items-center gap-1.5 text-gray-300">
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+            <span>5m IST • EOD 15:15</span>
+          </div>
+          <div className="mt-1 text-gray-500">
+            Max {params.max_trades_per_day} Trade{params.max_trades_per_day > 1 ? 's' : ''}/Day • 2% Daily Cap
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex flex-1 flex-col overflow-hidden">
+        {/* Top Status Bar */}
+        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-gray-800 bg-[#111827]/90 px-6 py-3">
+          <div>
+            <h1 className="text-base font-bold text-white">
+              Prajwal VWAP &amp; Price Action Algo Studio
+            </h1>
+            <p className="text-xs text-gray-400">
+              Intraday Indian Index Options • Fyers API v3 • 1-Year Backtester
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Underlying Selector */}
+            <select
+              value={underlying}
+              onChange={(e) => handleUnderlyingChange(e.target.value as UnderlyingSymbol)}
+              className="rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-1.5 text-xs font-semibold text-gray-100 focus:border-emerald-500 focus:outline-none"
+            >
+              <option value={activeFuturesSymbol}>
+                {activeFuturesSymbol.replace('NSE:', '')} (Futures • True Vol)
+              </option>
+              <option value="NSE:NIFTY50-INDEX">NIFTY 50 (Spot)</option>
+              <option value="NSE:BANKNIFTY-INDEX">BANKNIFTY (Spot)</option>
+            </select>
+
+            {/* PAPER vs LIVE Switch */}
+            <div className="flex rounded-lg border border-gray-700 bg-[#0B0F19] p-0.5 text-xs">
+              <button
+                onClick={() => handleModeToggle('PAPER')}
+                className={`rounded-md px-3 py-1 font-semibold transition ${mode === 'PAPER'
+                  ? 'bg-emerald-500 text-gray-950'
+                  : 'text-gray-400 hover:text-gray-200'
+                  }`}
+              >
+                PAPER
+              </button>
+              <button
+                onClick={() => handleModeToggle('LIVE')}
+                className={`rounded-md px-3 py-1 font-semibold transition ${mode === 'LIVE' ? 'bg-rose-500 text-white' : 'text-gray-400 hover:text-gray-200'
+                  }`}
+              >
+                LIVE
+              </button>
+            </div>
+
+            {/* Fyers Connection Badge */}
+            <button
+              onClick={() => setPage('SETUP')}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${fyersStatus?.has_token
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                : 'border-amber-500/40 bg-amber-500/10 text-amber-400'
+                }`}
+            >
+              {fyersStatus?.has_token ? (
+                <>
+                  <Wifi className="h-3.5 w-3.5" />
+                  Fyers Connected
+                </>
+              ) : (
+                <>
+                  <WifiOff className="h-3.5 w-3.5" />
+                  Demo Feed (Connect Fyers)
+                </>
+              )}
+            </button>
+          </div>
+        </header>
+
+        {/* Page Body */}
+        <main className="flex-1 overflow-y-auto p-6">
+          {page === 'DASHBOARD' && (
+            <DashboardBacktest
+              backtest={backtest}
+              loading={loadingBt}
+              progress={btProgress}
+              error={btError}
+              params={params}
+              onParamsChange={setParams}
+              onRunBacktest={handleRunBacktest}
+              onViewOnChart={handleViewOnChart}
+            />
+          )}
+          {page === 'CHART' && (
+            <ChartInspector
+              underlying={underlying}
+              selectedDate={selectedDate}
+              selectedTrade={selectedTrade}
+              availableDates={availableDates}
+              onDateChange={setSelectedDate}
+            />
+          )}
+          {page === 'EXPIRED_BT' && <ExpiredOptionsBacktester />}
+          {page === 'SCANNER' && <LiveScanner underlying={underlying} mode={mode} />}
+          {page === 'SETUP' && <FyersSetupManual onStatusUpdated={setFyersStatus} />}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+export default App;

@@ -1,0 +1,277 @@
+//@version=6
+indicator("Prajwal 8 Candlestick Reversals V2 (Filtered + Position Boxes)", overlay=true, max_labels_count=500, max_lines_count=300, max_boxes_count=200)
+
+// ============================================================================
+// V2 Upgrades over V1:
+// 1. Wider Swing Context (18 bars) -> avoids shorting bottoms / buying tops
+// 2. 13/50 EMA Slope Trend Filter -> blocks counter-trend pullback traps
+// 3. RSI (14) Exhaustion Guard -> avoids oversold PUTs & overbought CALLs
+// 4. Visual Long / Short Position Boxes (Green Target + Red SL shaded zones)
+// 5. Raw pattern labels OFF by default for a clean chart
+// ============================================================================
+
+emaFastLen    = input.int(13, "Fast Trend EMA", minval=5, maxval=50)
+emaSlowLen    = input.int(50, "Slow Trend EMA", minval=20, maxval=200)
+swingLookback = input.int(18, "Swing High/Low Lookback", minval=8, maxval=40)
+rsiLen        = input.int(14, "RSI Length", minval=5, maxval=30)
+rsiMaxCall    = input.float(65.0, "Max RSI for BUY CALL", minval=50, maxval=85)
+rsiMinPut     = input.float(35.0, "Min RSI for BUY PUT", minval=15, maxval=50)
+wickRatio     = input.float(2.0, "Min Wick-to-Body Ratio (Hammer/Star)", minval=1.5, step=0.25)
+maxOppWick    = input.float(0.5, "Max Opposite Wick-to-Body Ratio", minval=0.1, maxval=1.0, step=0.1)
+maxSmallBody  = input.float(0.35, "Max Body Fraction for Single-Bar Patterns", minval=0.15, maxval=0.5, step=0.05)
+confirmBars   = input.int(2, "Confirmation Window (Bars)", minval=1, maxval=3)
+rrRatio       = input.float(1.5, "Risk-to-Reward Ratio", minval=1.0, step=0.5)
+showBoxes         = input.bool(true, "Draw Long / Short Position Boxes")
+showCandleSignals = input.bool(true, "Enable Candle Pattern BUY / SELL Signals")
+showPatterns      = input.bool(false, "Show Raw Pattern Labels (Watch)")
+showVwapSignals   = input.bool(true, "Enable VWAP Breakout BUY / SELL Signals")
+showVwapLine      = input.bool(true, "Show Intraday VWAP Line")
+vwapBodyPct       = input.float(0.55, "VWAP Breakout Min Body Fraction", minval=0.20, maxval=0.95, step=0.05)
+vwapThroughBody   = input.bool(true, "VWAP Must Cut Through Candle Body")
+vwapUseRsi        = input.bool(true, "VWAP Use RSI Exhaustion Filter")
+showEntries       = input.bool(true, "Show Confirmed Entry Labels")
+showEmas          = input.bool(true, "Show 13 & 50 EMAs")
+
+// --- Core Candle Anatomy ---
+rng       = math.max(high - low, syminfo.mintick)
+body      = math.abs(close - open)
+effBody   = math.max(body, rng * 0.05)
+upperWick = high - math.max(open, close)
+lowerWick = math.min(open, close) - low
+isGreen   = close > open
+isRed     = close < open
+
+// --- Trend, Slope & Exhaustion Context ---
+ema13     = ta.ema(close, emaFastLen)
+ema50     = ta.ema(close, emaSlowLen)
+rsiVal    = ta.rsi(close, rsiLen)
+recentLow = ta.lowest(low, swingLookback)
+recentHi  = ta.highest(high, swingLookback)
+
+ema13Rising  = ema13 > ema13[1]
+ema13Falling = ema13 < ema13[1]
+
+// Trend context for pattern formation
+inDowntrend = low <= recentLow or close < ema13
+inUptrend   = high >= recentHi or close > ema13
+
+// Counter-trend & exhaustion guards for confirmed entry
+bullEntryAllowed = (not (ema13 < ema50 and ema13Falling) or close > ema50) and (rsiVal <= rsiMaxCall)
+bearEntryAllowed = (not (ema13 > ema50 and ema13Rising) or close < ema50) and (rsiVal >= rsiMinPut)
+
+plot(showEmas ? ema13 : na, "13 EMA", color=color.new(color.aqua, 15), linewidth=1)
+plot(showEmas ? ema50 : na, "50 EMA", color=color.new(color.orange, 15), linewidth=2)
+
+// --- Intraday Session VWAP (Supports Option Strikes, Futures, and 0-vol Index Spot) ---
+newDay    = timeframe.change("D")
+effVol    = volume > 0 ? volume : rng
+tpv       = hlc3 * effVol
+var float cumTpv = 0.0
+var float cumVol = 0.0
+if newDay
+    cumTpv := tpv
+    cumVol := effVol
+else
+    cumTpv += tpv
+    cumVol += effVol
+vwapVal = cumVol > 0 ? cumTpv / cumVol : hlc3
+plot(showVwapLine ? vwapVal : na, "Intraday VWAP", color=color.new(color.yellow, 0), linewidth=2)
+
+// --- 1-4: Single-Candle Patterns ---
+smallBody       = body <= maxSmallBody * rng
+hammerShape     = (lowerWick >= wickRatio * effBody) and (upperWick <= body * maxOppWick) and smallBody
+starShape       = (upperWick >= wickRatio * effBody) and (lowerWick <= body * maxOppWick) and smallBody
+
+isHammer        = inDowntrend and hammerShape
+isHangingMan    = inUptrend and hammerShape
+isInvHammer     = inDowntrend and starShape
+isShootingStar  = inUptrend and starShape
+
+// --- 5-6: Two-Candle Engulfing Patterns ---
+isBullEngulf = inDowntrend[1] and (close[1] < open[1]) and isGreen and (body > body[1]) and (open <= close[1]) and (close >= open[1])
+isBearEngulf = inUptrend[1] and (close[1] > open[1]) and isRed and (body > body[1]) and (open >= close[1]) and (close <= open[1])
+
+// --- 7-8: Three-Candle Star Patterns ---
+longFirstRed   = (close[2] < open[2]) and (body[2] >= 0.50 * rng[2])
+longFirstGreen = (close[2] > open[2]) and (body[2] >= 0.50 * rng[2])
+smallMidStar   = body[1] <= 0.35 * body[2]
+midBar1        = (open[2] + close[2]) / 2.0
+
+isMorningStar  = inDowntrend[2] and longFirstRed and smallMidStar and isGreen and (close >= midBar1)
+isEveningStar  = inUptrend[2] and longFirstGreen and smallMidStar and isRed and (close <= midBar1)
+
+// --- Aggregate Raw Pattern Signals ---
+bullPatternName = isMorningStar ? "MORNING STAR" : isBullEngulf ? "BULL ENGULF" : isHammer ? "HAMMER" : isInvHammer ? "INV HAMMER" : ""
+bearPatternName = isEveningStar ? "EVENING STAR" : isBearEngulf ? "BEAR ENGULF" : isShootingStar ? "SHOOTING STAR" : isHangingMan ? "HANGING MAN" : ""
+
+hasBullPattern = bullPatternName != ""
+hasBearPattern = bearPatternName != ""
+
+if showPatterns and barstate.isconfirmed
+    if hasBullPattern
+        label.new(bar_index, low, bullPatternName, style=label.style_label_up, color=color.new(color.teal, 20), textcolor=color.white, size=size.tiny)
+    if hasBearPattern
+        label.new(bar_index, high, bearPatternName, style=label.style_label_down, color=color.new(color.maroon, 20), textcolor=color.white, size=size.tiny)
+
+// --- Mandatory Next-Candle Confirmation + Live Long/Short Position Box Tracking ---
+var float  pendBullHigh = na
+var float  pendBullLow  = na
+var int    pendBullAge  = 0
+var string pendBullName = ""
+
+var float  pendBearLow  = na
+var float  pendBearHigh = na
+var int    pendBearAge  = 0
+var string pendBearName = ""
+
+var int    posSide      = 0     // 1 = Long, -1 = Short, 0 = Flat
+var float  posEntry     = na
+var float  posSL        = na
+var float  posTarget    = na
+var box    posProfitBox = na
+var box    posLossBox   = na
+var line   posEntryLine = na
+
+bool buyCallConfirmed = false
+bool buyPutConfirmed  = false
+bool vwapBuySignal    = false
+bool vwapSellSignal   = false
+
+// 1. Update active Long/Short position boxes until TP or SL is hit
+if barstate.isconfirmed and posSide == 1
+    if showBoxes and not na(posProfitBox)
+        box.set_right(posProfitBox, bar_index)
+        box.set_right(posLossBox, bar_index)
+        line.set_x2(posEntryLine, bar_index)
+    if low <= posSL
+        label.new(bar_index, posSL, "SL HIT", style=label.style_label_up, color=color.red, textcolor=color.white, size=size.tiny)
+        posSide := 0
+    else if high >= posTarget
+        label.new(bar_index, posTarget, "TP HIT", style=label.style_label_down, color=color.green, textcolor=color.white, size=size.tiny)
+        posSide := 0
+else if barstate.isconfirmed and posSide == -1
+    if showBoxes and not na(posProfitBox)
+        box.set_right(posProfitBox, bar_index)
+        box.set_right(posLossBox, bar_index)
+        line.set_x2(posEntryLine, bar_index)
+    if high >= posSL
+        label.new(bar_index, posSL, "SL HIT", style=label.style_label_down, color=color.red, textcolor=color.white, size=size.tiny)
+        posSide := 0
+    else if low <= posTarget
+        label.new(bar_index, posTarget, "TP HIT", style=label.style_label_up, color=color.green, textcolor=color.white, size=size.tiny)
+        posSide := 0
+
+// 2. Check Candle Pattern Bullish Confirmation
+if barstate.isconfirmed and not na(pendBullHigh)
+    pendBullAge += 1
+    if showCandleSignals and isGreen and close > pendBullHigh and bullEntryAllowed and posSide == 0
+        buyCallConfirmed := true
+        sl = pendBullLow
+        risk = math.max(close - sl, rng * 0.5)
+        tgt = close + rrRatio * risk
+        posSide := 1
+        posEntry := close
+        posSL := close - risk
+        posTarget := tgt
+        if showBoxes
+            posProfitBox := box.new(bar_index, posTarget, bar_index + 1, posEntry, border_color=color.new(color.green, 40), bgcolor=color.new(color.green, 82))
+            posLossBox   := box.new(bar_index, posEntry, bar_index + 1, posSL, border_color=color.new(color.red, 40), bgcolor=color.new(color.red, 82))
+            posEntryLine := line.new(bar_index, posEntry, bar_index + 1, posEntry, color=color.aqua, width=1, style=line.style_dashed)
+        if showEntries
+            label.new(bar_index, posSL - rng * 0.25, "BUY CALL (" + pendBullName + ")\nEntry: " + str.tostring(posEntry, format.mintick) + "\nSL: " + str.tostring(posSL, format.mintick) + " | Tgt: " + str.tostring(posTarget, format.mintick), style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
+        pendBullHigh := na
+        pendBullLow  := na
+        pendBullAge  := 0
+    else if pendBullAge >= confirmBars or close < pendBullLow
+        pendBullHigh := na
+        pendBullLow  := na
+        pendBullAge  := 0
+
+// 3. Check Candle Pattern Bearish Confirmation
+if barstate.isconfirmed and not na(pendBearLow)
+    pendBearAge += 1
+    if showCandleSignals and isRed and close < pendBearLow and bearEntryAllowed and posSide == 0
+        buyPutConfirmed := true
+        sl = pendBearHigh
+        risk = math.max(sl - close, rng * 0.5)
+        tgt = close - rrRatio * risk
+        posSide := -1
+        posEntry := close
+        posSL := close + risk
+        posTarget := tgt
+        if showBoxes
+            posProfitBox := box.new(bar_index, posEntry, bar_index + 1, posTarget, border_color=color.new(color.green, 40), bgcolor=color.new(color.green, 82))
+            posLossBox   := box.new(bar_index, posSL, bar_index + 1, posEntry, border_color=color.new(color.red, 40), bgcolor=color.new(color.red, 82))
+            posEntryLine := line.new(bar_index, posEntry, bar_index + 1, posEntry, color=color.aqua, width=1, style=line.style_dashed)
+        if showEntries
+            label.new(bar_index, posSL + rng * 0.25, "BUY PUT (" + pendBearName + ")\nEntry: " + str.tostring(posEntry, format.mintick) + "\nSL: " + str.tostring(posSL, format.mintick) + " | Tgt: " + str.tostring(posTarget, format.mintick), style=label.style_label_down, color=color.red, textcolor=color.white, size=size.small)
+        pendBearLow  := na
+        pendBearHigh := na
+        pendBearAge  := 0
+    else if pendBearAge >= confirmBars or close > pendBearHigh
+        pendBearLow  := na
+        pendBearHigh := na
+        pendBearAge  := 0
+
+// 4. VWAP Breakout BUY / SELL Signals (Option Strike / Futures / Index)
+vwapStrongBull = isGreen and (body >= vwapBodyPct * rng)
+vwapStrongBear = isRed and (body >= vwapBodyPct * rng)
+vwapCrossUp    = vwapThroughBody ? (open <= vwapVal and close > vwapVal) : (close[1] <= vwapVal[1] and close > vwapVal)
+vwapCrossDn    = vwapThroughBody ? (open >= vwapVal and close < vwapVal) : (close[1] >= vwapVal[1] and close < vwapVal)
+vwapRsiBullOk  = not vwapUseRsi or (rsiVal <= rsiMaxCall)
+vwapRsiBearOk  = not vwapUseRsi or (rsiVal >= rsiMinPut)
+
+if barstate.isconfirmed and showVwapSignals and posSide == 0 and not buyCallConfirmed and not buyPutConfirmed
+    if vwapStrongBull and vwapCrossUp and vwapRsiBullOk
+        vwapBuySignal := true
+        sl = math.min(low, vwapVal)
+        risk = math.max(close - sl, rng * 0.5)
+        tgt = close + rrRatio * risk
+        posSide := 1
+        posEntry := close
+        posSL := close - risk
+        posTarget := tgt
+        if showBoxes
+            posProfitBox := box.new(bar_index, posTarget, bar_index + 1, posEntry, border_color=color.new(color.green, 40), bgcolor=color.new(color.green, 82))
+            posLossBox   := box.new(bar_index, posEntry, bar_index + 1, posSL, border_color=color.new(color.red, 40), bgcolor=color.new(color.red, 82))
+            posEntryLine := line.new(bar_index, posEntry, bar_index + 1, posEntry, color=color.yellow, width=1, style=line.style_dashed)
+        if showEntries
+            label.new(bar_index, posSL - rng * 0.25, "VWAP BUY\nEntry: " + str.tostring(posEntry, format.mintick) + "\nSL: " + str.tostring(posSL, format.mintick) + " | Tgt: " + str.tostring(posTarget, format.mintick), style=label.style_label_up, color=color.teal, textcolor=color.white, size=size.small)
+    else if vwapStrongBear and vwapCrossDn and vwapRsiBearOk
+        vwapSellSignal := true
+        sl = math.max(high, vwapVal)
+        risk = math.max(sl - close, rng * 0.5)
+        tgt = close - rrRatio * risk
+        posSide := -1
+        posEntry := close
+        posSL := close + risk
+        posTarget := tgt
+        if showBoxes
+            posProfitBox := box.new(bar_index, posEntry, bar_index + 1, posTarget, border_color=color.new(color.green, 40), bgcolor=color.new(color.green, 82))
+            posLossBox   := box.new(bar_index, posSL, bar_index + 1, posEntry, border_color=color.new(color.red, 40), bgcolor=color.new(color.red, 82))
+            posEntryLine := line.new(bar_index, posEntry, bar_index + 1, posEntry, color=color.yellow, width=1, style=line.style_dashed)
+        if showEntries
+            label.new(bar_index, posSL + rng * 0.25, "VWAP SELL\nEntry: " + str.tostring(posEntry, format.mintick) + "\nSL: " + str.tostring(posSL, format.mintick) + " | Tgt: " + str.tostring(posTarget, format.mintick), style=label.style_label_down, color=color.orange, textcolor=color.white, size=size.small)
+
+// 5. Arm new pending patterns
+if barstate.isconfirmed and showCandleSignals and hasBullPattern and not buyCallConfirmed
+    pendBullHigh := high
+    pendBullLow  := low
+    pendBullAge  := 0
+    pendBullName := bullPatternName
+
+if barstate.isconfirmed and showCandleSignals and hasBearPattern and not buyPutConfirmed
+    pendBearLow  := low
+    pendBearHigh := high
+    pendBearAge  := 0
+    pendBearName := bearPatternName
+
+plotshape(showCandleSignals and buyCallConfirmed, title="Candle BUY CALL", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.small)
+plotshape(showCandleSignals and buyPutConfirmed, title="Candle BUY PUT", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.small)
+plotshape(showVwapSignals and vwapBuySignal, title="VWAP BUY", style=shape.triangleup, location=location.belowbar, color=color.aqua, size=size.small)
+plotshape(showVwapSignals and vwapSellSignal, title="VWAP SELL", style=shape.triangledown, location=location.abovebar, color=color.orange, size=size.small)
+
+alertcondition(buyCallConfirmed, title="V2 Candle BUY CALL", message="Prajwal V2: Confirmed Candle BUY CALL!")
+alertcondition(buyPutConfirmed, title="V2 Candle BUY PUT", message="Prajwal V2: Confirmed Candle BUY PUT!")
+alertcondition(vwapBuySignal, title="V2 VWAP BUY", message="Prajwal V2: VWAP Breakout BUY!")
+alertcondition(vwapSellSignal, title="V2 VWAP SELL", message="Prajwal V2: VWAP Breakdown SELL!")

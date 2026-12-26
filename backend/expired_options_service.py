@@ -1,0 +1,1197 @@
+"""Expired Options Backtester Service (FYERS API v3 + Pine Script V4 Port).
+
+Uses fyers-apiv3 SDK methods:
+- fyers.expiry_dates()
+- fyers.history_underlying_symbols()
+- fyers.fno_historical_data() with date_format=1, include_oi=1, include_greeks=1
+
+Caches fetched candles in SQLite (`expired_fno_cache`) and tracks daily
+intraday requests against FYERS Standard plan's 10 requests/day limit.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from datetime import datetime, time as dt_time, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+
+from database import (
+    get_cached_expired_daily,
+    get_cached_expired_fno,
+    get_fyers_daily_usage,
+    increment_fyers_daily_usage,
+    list_cached_expired_daily_keys,
+    save_cached_expired_daily,
+    save_cached_expired_fno,
+)
+from fyers_service import get_fyers_client_if_connected
+from option_vwap_v4 import _build_spot_bias_lookup
+
+IST = ZoneInfo("Asia/Kolkata")
+FYERS_EXPIRED_DAILY_LIMIT = 10
+_CONTRACTS_CACHE: dict[tuple[str, str], list[dict[str, Any]]] = {}
+
+
+def _today_ist_str() -> str:
+    return datetime.now(IST).strftime("%Y-%m-%d")
+
+
+def get_expired_quota_status() -> dict[str, Any]:
+    """Return today's uncached expired F&O request count vs Standard plan limit."""
+    today_str = _today_ist_str()
+    used = get_fyers_daily_usage(today_str)
+    return {
+        "date": today_str,
+        "used": used,
+        "limit": FYERS_EXPIRED_DAILY_LIMIT,
+        "remaining": max(0, FYERS_EXPIRED_DAILY_LIMIT - used),
+        "warning": used >= 8,
+    }
+
+
+def fetch_expiry_dates_v3(symbol: str, range_from: str, range_to: str) -> dict[str, Any]:
+    """Fetch historical option expiry dates via fyers.expiry_dates() with <=365d chunking."""
+    fyers = get_fyers_client_if_connected()
+    if fyers is None:
+        raise ValueError("Fyers API is not connected. Please connect your Fyers token in Fyers & Manual first.")
+
+    try:
+        start_dt = datetime.strptime(str(range_from).strip()[:10], "%Y-%m-%d").date()
+        end_dt = datetime.strptime(str(range_to).strip()[:10], "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise ValueError("Dates must be formatted as YYYY-MM-DD.") from exc
+
+    # FYERS /expiry-dates rejects today or any future date in range_to
+    max_allowed_end = datetime.now(IST).date() - timedelta(days=1)
+    if end_dt > max_allowed_end:
+        end_dt = max_allowed_end
+    if start_dt > end_dt:
+        start_dt = end_dt - timedelta(days=30)
+
+    all_dates: set[str] = set()
+    chunk_start = start_dt
+    while chunk_start <= end_dt:
+        chunk_end = min(chunk_start + timedelta(days=364), end_dt)
+        resp = fyers.expiry_dates(
+            {
+                "symbol": symbol,
+                "range_from": chunk_start.strftime("%Y-%m-%d"),
+                "range_to": chunk_end.strftime("%Y-%m-%d"),
+                "date_format": "1",
+            }
+        )
+        if not isinstance(resp, dict) or resp.get("s") != "ok":
+            msg = resp.get("message") if isinstance(resp, dict) else str(resp)
+            err_data = resp.get("data") if isinstance(resp, dict) else None
+            detail = f"{msg} | details={err_data}" if err_data else str(msg)
+            raise ValueError(f"Fyers expiry_dates failed: {detail}")
+
+        raw_data = resp.get("data") or {}
+        exp_obj = raw_data.get("expiry_dates") if isinstance(raw_data, dict) else raw_data
+        if isinstance(exp_obj, dict):
+            raw_dates = exp_obj.get("options") or []
+        elif isinstance(exp_obj, list):
+            raw_dates = exp_obj
+        else:
+            raw_dates = []
+
+        for d in raw_dates:
+            if d:
+                all_dates.add(str(d)[:10])
+
+        chunk_start = chunk_end + timedelta(days=1)
+
+    return {"symbol": symbol, "expiry_dates": sorted(all_dates)}
+
+
+def _parse_contract_item(item: Any) -> dict[str, Any] | None:
+    """Normalize a contract item from fyers.history_underlying_symbols()."""
+    if isinstance(item, dict):
+        sym = str(item.get("symbol") or item.get("fyToken") or item.get("ex_sym") or "")
+        opt_type = str(item.get("option_type") or item.get("opt_type") or "").upper()
+        strike_raw = item.get("strike_price") or item.get("strike")
+        strike = float(strike_raw) if strike_raw not in (None, "") else None
+    else:
+        sym = str(item)
+        opt_type = ""
+        strike = None
+
+    if not sym:
+        return None
+
+    if not opt_type:
+        if sym.upper().endswith("CE"):
+            opt_type = "CE"
+        elif sym.upper().endswith("PE"):
+            opt_type = "PE"
+        else:
+            return None
+
+    if strike is None:
+        m = re.search(r"(\d+(?:\.\d+)?)(?:CE|PE)$", sym.upper())
+        if m:
+            # Fyers option symbols encode strike right before CE/PE (e.g. NIFTY26D2925400CE)
+            tail = m.group(1)
+            # Strip YY + M + DD / YY + MMM prefix digits if regex grabbed expiry digits
+            if len(tail) > 5:
+                tail = tail[-5:]
+            try:
+                strike = float(tail)
+            except ValueError:
+                strike = None
+
+    return {
+        "symbol": sym,
+        "option_type": opt_type,
+        "strike": strike,
+    }
+
+
+def fetch_expired_contracts_v3(
+    symbol: str,
+    expiry_date: str,
+    option_type: str = "ALL",
+) -> dict[str, Any]:
+    """Fetch expired option contracts for an expiry via fyers.history_underlying_symbols()."""
+    cache_key = (symbol, expiry_date)
+    if cache_key in _CONTRACTS_CACHE:
+        parsed_all = _CONTRACTS_CACHE[cache_key]
+    else:
+        fyers = get_fyers_client_if_connected()
+        if fyers is None:
+            raise ValueError("Fyers API is not connected. Please connect your Fyers token in Fyers & Manual first.")
+
+        resp = fyers.history_underlying_symbols(
+            {
+                "symbol": symbol,
+                "expiry_date": expiry_date,
+            }
+        )
+        if not isinstance(resp, dict) or resp.get("s") != "ok":
+            msg = resp.get("message") if isinstance(resp, dict) else str(resp)
+            raise ValueError(f"Fyers history_underlying_symbols failed: {msg}")
+
+        data = resp.get("data") or {}
+        contracts_obj = data.get("contracts") if isinstance(data, dict) else {}
+        raw_opts = contracts_obj.get("options") if isinstance(contracts_obj, dict) else []
+        if not raw_opts and isinstance(data, dict):
+            raw_opts = data.get("options") or data.get("symbols") or []
+
+        parsed_all = []
+        for item in raw_opts or []:
+            c = _parse_contract_item(item)
+            if c:
+                parsed_all.append(c)
+        parsed_all.sort(key=lambda x: ((x["strike"] or 0.0), x["option_type"], x["symbol"]))
+        _CONTRACTS_CACHE[cache_key] = parsed_all
+
+    parsed = [
+        c for c in parsed_all
+        if option_type not in ("CE", "PE") or c["option_type"] == option_type
+    ]
+    return {"symbol": symbol, "expiry_date": expiry_date, "contracts": parsed}
+
+
+def _safe_float(val: Any) -> float | None:
+    if val is None or val == "" or (isinstance(val, float) and np.isnan(val)):
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _candles_to_records(raw_candles: list[Any]) -> list[dict[str, Any]]:
+    """Convert FYERS fno_historical_data candles into IST-normalized dicts with safe null OI/Greeks."""
+    records: list[dict[str, Any]] = []
+    for row in raw_candles:
+        if isinstance(row, dict):
+            epoch = int(row.get("timestamp") or row.get("t") or 0)
+            o = _safe_float(row.get("open") or row.get("o"))
+            h = _safe_float(row.get("high") or row.get("h"))
+            l = _safe_float(row.get("low") or row.get("l"))
+            c = _safe_float(row.get("close") or row.get("c"))
+            v = _safe_float(row.get("volume") or row.get("v")) or 0.0
+            oi = _safe_float(row.get("oi"))
+            iv = _safe_float(row.get("iv"))
+            delta = _safe_float(row.get("delta"))
+            gamma = _safe_float(row.get("gamma"))
+            theta = _safe_float(row.get("theta"))
+            vega = _safe_float(row.get("vega"))
+        elif isinstance(row, (list, tuple)) and len(row) >= 6:
+            epoch = int(row[0])
+            o = _safe_float(row[1])
+            h = _safe_float(row[2])
+            l = _safe_float(row[3])
+            c = _safe_float(row[4])
+            v = _safe_float(row[5]) or 0.0
+            oi = _safe_float(row[6]) if len(row) > 6 else None
+            # Handle optional greeks array or dict at index 7+
+            iv = delta = gamma = theta = vega = None
+            if len(row) > 7 and isinstance(row[7], dict):
+                g = row[7]
+                iv = _safe_float(g.get("iv"))
+                delta = _safe_float(g.get("delta"))
+                gamma = _safe_float(g.get("gamma"))
+                theta = _safe_float(g.get("theta"))
+                vega = _safe_float(g.get("vega"))
+            elif len(row) >= 12:
+                iv = _safe_float(row[7])
+                delta = _safe_float(row[8])
+                gamma = _safe_float(row[9])
+                theta = _safe_float(row[10])
+                vega = _safe_float(row[11])
+        else:
+            continue
+
+        if o is None or h is None or l is None or c is None or epoch <= 0:
+            continue
+
+        dt_ist = datetime.fromtimestamp(epoch, tz=IST)
+        records.append(
+            {
+                "time": epoch,
+                "timestamp": dt_ist.isoformat(),
+                "date": dt_ist.strftime("%Y-%m-%d"),
+                "time_str": dt_ist.strftime("%H:%M"),
+                "open": o,
+                "high": h,
+                "low": l,
+                "close": c,
+                "volume": v,
+                "oi": oi,
+                "iv": iv,
+                "delta": delta,
+                "gamma": gamma,
+                "theta": theta,
+                "vega": vega,
+            }
+        )
+
+    records.sort(key=lambda r: r["time"])
+    return records
+
+
+def fetch_expired_candles_cached(
+    option_symbol: str,
+    resolution: str,
+    range_from: str,
+    range_to: str,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Load expired contract candles from SQLite cache or fyers.fno_historical_data()."""
+    cached = get_cached_expired_fno(option_symbol, resolution, range_from, range_to)
+    if cached is not None:
+        return cached, True
+
+    fyers = get_fyers_client_if_connected()
+    if fyers is None:
+        raise ValueError("Fyers API is not connected. Please connect your Fyers token in Fyers & Manual first.")
+
+    time.sleep(0.4)
+    resp = fyers.fno_historical_data(
+        {
+            "symbol": option_symbol,
+            "resolution": resolution,
+            "date_format": "1",
+            "range_from": range_from,
+            "range_to": range_to,
+            "include_oi": 1,
+            "include_greeks": 1,
+        }
+    )
+    increment_fyers_daily_usage(_today_ist_str(), 1)
+
+    if not isinstance(resp, dict):
+        raise ValueError(f"Unexpected fno_historical_data response for {option_symbol}: {resp}")
+
+    status = resp.get("s")
+    if status == "no_data":
+        return [], False
+    if status != "ok":
+        raise ValueError(f"Fyers fno_historical_data failed for {option_symbol}: {resp.get('message', resp)}")
+
+    records = _candles_to_records(resp.get("candles") or [])
+    if records:
+        save_cached_expired_fno(option_symbol, resolution, range_from, range_to, records)
+    return records, False
+
+
+def _fetch_spot_for_v11(underlying: str, range_from: str, range_to: str) -> pd.DataFrame:
+    """Fetch 5m Spot candles for V11 bias via standard fyers.history() in <=80d chunks."""
+    fyers = get_fyers_client_if_connected()
+    if fyers is None:
+        return pd.DataFrame()
+
+    start_dt = datetime.strptime(range_from[:10], "%Y-%m-%d").date()
+    end_dt = datetime.strptime(range_to[:10], "%Y-%m-%d").date()
+    rows = []
+    cur = start_dt
+    while cur <= end_dt:
+        nxt = min(cur + timedelta(days=79), end_dt)
+        resp = fyers.history(
+            {
+                "symbol": underlying,
+                "resolution": "5",
+                "date_format": "1",
+                "range_from": cur.strftime("%Y-%m-%d"),
+                "range_to": nxt.strftime("%Y-%m-%d"),
+                "cont_flag": "1",
+            }
+        )
+        if isinstance(resp, dict) and resp.get("s") == "ok":
+            for c in resp.get("candles") or []:
+                dt_ist = datetime.fromtimestamp(int(c[0]), tz=IST)
+                rows.append(
+                    {
+                        "timestamp": dt_ist,
+                        "open": float(c[1]),
+                        "high": float(c[2]),
+                        "low": float(c[3]),
+                        "close": float(c[4]),
+                        "volume": float(c[5]) if len(c) > 5 else 0.0,
+                    }
+                )
+        cur = nxt + timedelta(days=1)
+        if cur <= end_dt:
+            time.sleep(0.3)
+
+    if not rows:
+        return pd.DataFrame()
+    df = pd.DataFrame(rows).sort_values("timestamp").drop_duplicates(subset=["timestamp"]).reset_index(drop=True)
+    return df
+
+
+def compute_v4_option_indicators(
+    records: list[dict[str, Any]],
+    params: dict[str, Any],
+) -> pd.DataFrame:
+    """Vectorized Python/pandas port of Prajwal_Option_VWAP_V11_Buyer_V4.pine."""
+    if not records:
+        return pd.DataFrame()
+
+    df = pd.DataFrame(records).copy()
+    if "time" in df.columns:
+        df["timestamp"] = pd.to_datetime(df["time"].astype("int64"), unit="s", utc=True).dt.tz_convert(IST)
+    else:
+        df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True).dt.tz_convert(IST)
+
+    df = df.sort_values("timestamp").drop_duplicates(subset=["timestamp"]).reset_index(drop=True)
+    df["date"] = df["timestamp"].dt.date
+    df["date_str"] = df["timestamp"].dt.strftime("%Y-%m-%d")
+    df["time_str"] = df["timestamp"].dt.strftime("%H:%M")
+
+    o = df["open"].astype(float)
+    h = df["high"].astype(float)
+    l = df["low"].astype(float)
+    c = df["close"].astype(float)
+    v = df["volume"].astype(float)
+
+    rng = (h - l).clip(lower=0.05)
+    body = (c - o).abs()
+    is_green = c > o
+
+    # Session-anchored Intraday VWAP resetting daily at 09:15 IST
+    hlc3 = (h + l + c) / 3.0
+    eff_vol = v.where(v > 0, rng)
+    df["tpv"] = hlc3 * eff_vol
+    df["eff_vol"] = eff_vol
+    cum_tpv = df.groupby("date")["tpv"].cumsum()
+    cum_vol = df.groupby("date")["eff_vol"].cumsum()
+    df["opt_vwap"] = (cum_tpv / cum_vol.replace(0.0, np.nan)).fillna(hlc3)
+
+    # Reference EMA
+    ema_len = int(params.get("opt_ema_len", 9))
+    df["opt_ema"] = c.ewm(span=ema_len, adjust=False).mean()
+
+    # Wilder ATR(14) and RSI(14)
+    prev_c = c.shift(1)
+    tr = pd.concat([h - l, (h - prev_c).abs(), (l - prev_c).abs()], axis=1).max(axis=1)
+    df["opt_atr"] = tr.ewm(alpha=1.0 / 14.0, adjust=False).mean().fillna(0.0)
+
+    delta = c.diff()
+    gain = delta.clip(lower=0.0).ewm(alpha=1.0 / 14.0, adjust=False).mean()
+    loss = (-delta.clip(upper=0.0)).ewm(alpha=1.0 / 14.0, adjust=False).mean()
+    rs = gain / loss.replace(0.0, np.nan)
+    df["opt_rsi"] = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
+
+    # Vectorized Pine Script V4 entry conditions
+    vwap_body_pct = float(params.get("vwap_body_pct", 0.35))
+    close_top_pct = float(params.get("close_top_pct", 0.35))
+    allow_wick_cut = bool(params.get("allow_wick_vwap_cut", True))
+    allow_vwap_bounce = bool(params.get("allow_vwap_bounce", False))
+    vwap_bounce_tol_pct = float(params.get("vwap_bounce_tol_pct", 0.5))
+    max_extend_atr = float(params.get("max_extend_atr", 2.8))
+    use_rsi_filter = bool(params.get("use_rsi_filter", True))
+    rsi_max_buy = float(params.get("rsi_max_buy", 75.0))
+    require_rising_ema = bool(params.get("require_rising_ema", False))
+
+    df["vwap_cut_up"] = (o <= df["opt_vwap"]) & (c > df["opt_vwap"])
+    df["vwap_wick_cut_up"] = allow_wick_cut & (l < df["opt_vwap"]) & (c > df["opt_vwap"])
+    df["vwap_bounce_up"] = (
+        allow_vwap_bounce
+        & (c > df["opt_vwap"])
+        & (l <= df["opt_vwap"] * (1.0 + vwap_bounce_tol_pct / 100.0))
+    )
+    df["ema_slope_ok"] = (~require_rising_ema) | (df["opt_ema"] > df["opt_ema"].shift(1).fillna(df["opt_ema"]))
+    strong_close = (h - c) <= (close_top_pct * rng)
+    df["strong_bull_bar"] = is_green & ((body >= vwap_body_pct * rng) | (strong_close & (body >= 0.20 * rng)))
+    df["not_extended"] = (df["opt_atr"] <= 0) | ((c - df["opt_vwap"]) <= max_extend_atr * df["opt_atr"])
+    df["rsi_ok"] = (~use_rsi_filter) | (df["opt_rsi"] <= rsi_max_buy)
+
+    df["raw_v4_signal"] = (
+        df["ema_slope_ok"]
+        & (df["vwap_cut_up"] | df["vwap_wick_cut_up"] | df["vwap_bounce_up"])
+        & df["strong_bull_bar"]
+        & df["not_extended"]
+        & df["rsi_ok"]
+    )
+    return df
+
+
+def backtest_single_expired_contract(
+    df: pd.DataFrame,
+    option_symbol: str,
+    expiry_date: str,
+    strike: float | None,
+    option_type: str,
+    params: dict[str, Any],
+    spot_lookup: dict[int, tuple[int, int, int, float, float]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Simulate V4 trades on one expired option contract and annotate candles."""
+    if df.empty:
+        return [], []
+
+    start_h = int(params.get("start_hour", 9))
+    start_m = int(params.get("start_min", 15))
+    end_h = int(params.get("end_hour", 12))
+    end_m = int(params.get("end_min", 0))
+    start_t = dt_time(start_h, start_m)
+    end_t = dt_time(end_h, end_m)
+    eod_t = dt_time(15, 15)
+
+    max_trades_day = int(params.get("max_trades_per_day", 3))
+    stop_after_first_win = bool(params.get("stop_after_first_win", True))
+    if stop_after_first_win:
+        max_trades_day = min(max_trades_day, 2)
+    rr_ratio = float(params.get("rr_ratio", 1.5))
+    use_breakeven = bool(params.get("use_breakeven", True))
+    min_sl_pts = float(params.get("min_sl_pts", 6.0))
+    max_sl_pts = float(params.get("max_sl_pts", 25.0))
+    sl_buffer = float(params.get("sl_buffer", 1.0))
+    lot_size = int(params.get("lot_size", 65))
+    spot_bias_mode = str(params.get("spot_bias_mode", "Morning Free + V11 HTF"))
+
+    trades: list[dict[str, Any]] = []
+    markers_by_idx: dict[int, dict[str, Any]] = {}
+
+    for date_str, day_df in df.groupby("date_str", sort=True):
+        day_df = day_df.reset_index()
+        trades_today = 0
+        stopped_for_day = False
+        open_pos: dict[str, Any] | None = None
+
+        for i in range(len(day_df)):
+            row = day_df.iloc[i]
+            orig_idx = int(row["index"])
+            ts_dt = pd.Timestamp(row["timestamp"]).tz_convert(IST)
+            t_val = ts_dt.time()
+            t_str = ts_dt.strftime("%H:%M")
+            bar_ts = int(ts_dt.timestamp())
+
+            hi = float(row["high"])
+            lo = float(row["low"])
+            cl = float(row["close"])
+            vwap_val = float(row["opt_vwap"])
+
+            # 1. Manage open position
+            if open_pos is not None:
+                exit_price: float | None = None
+                exit_reason: str | None = None
+
+                if lo <= open_pos["sl_price"]:
+                    exit_price = open_pos["sl_price"]
+                    exit_reason = "BE HIT" if open_pos["be_locked"] else "SL HIT"
+                elif hi >= open_pos["target_price"]:
+                    exit_price = open_pos["target_price"]
+                    exit_reason = "TP HIT"
+                elif t_val >= eod_t or i == len(day_df) - 1:
+                    exit_price = cl
+                    exit_reason = "EOD 15:15"
+                elif use_breakeven and not open_pos["be_locked"] and hi >= open_pos["entry_price"] + open_pos["risk"]:
+                    open_pos["be_locked"] = True
+                    open_pos["sl_price"] = round(open_pos["entry_price"] + 1.0, 2)
+
+                if exit_reason is not None and exit_price is not None:
+                    pts = round(exit_price - open_pos["entry_price"], 2)
+                    pnl = round(pts * lot_size, 2)
+                    trades.append(
+                        {
+                            "expiry_date": expiry_date,
+                            "option_symbol": option_symbol,
+                            "strike": strike,
+                            "option_type": option_type,
+                            "date": date_str,
+                            "setup": open_pos["setup"],
+                            "entry_time": open_pos["entry_time"],
+                            "entry_ts": open_pos["entry_ts"],
+                            "entry_price": open_pos["entry_price"],
+                            "sl_price": open_pos["sl_price"],
+                            "target_price": open_pos["target_price"],
+                            "exit_time": f"{date_str} {t_str}",
+                            "exit_ts": bar_ts,
+                            "exit_price": round(exit_price, 2),
+                            "exit_reason": exit_reason,
+                            "points": pts,
+                            "lot_size": lot_size,
+                            "pnl": pnl,
+                        }
+                    )
+                    markers_by_idx[orig_idx] = {
+                        "marker_type": exit_reason,
+                        "marker_price": round(exit_price, 2),
+                    }
+                    if stop_after_first_win and pts > 0:
+                        stopped_for_day = True
+                    open_pos = None
+                    continue
+
+            # 2. Check new entry
+            if open_pos is not None or stopped_for_day or trades_today >= max_trades_day:
+                continue
+            if t_val < start_t or t_val > end_t:
+                continue
+            if not bool(row["raw_v4_signal"]):
+                continue
+
+            # Optional Spot V11 Bias Gate
+            if spot_bias_mode != "OFF (Option Chart Only)" and spot_lookup:
+                s5, s15, s30, _, _ = spot_lookup.get(bar_ts, (0, 0, 0, 0.0, 0.0))
+                htf_bias = 1 if (s15 + s30) > 0 else (-1 if (s15 + s30) < 0 else 0)
+                early_bias = s15 if (s15 != 0 and s15 == s5) else 0
+                spot_bias = htf_bias if htf_bias != 0 else early_bias
+                micro_conflict = (s5 != 0) and (spot_bias != 0) and (s5 * spot_bias < 0)
+                strict_ok = (not micro_conflict) and (
+                    (option_type == "CE" and spot_bias == 1) or (option_type == "PE" and spot_bias == -1)
+                )
+                is_morning = t_val < dt_time(10, 15)
+                if spot_bias_mode == "Strict V11 Spot Bias" and not strict_ok:
+                    continue
+                if spot_bias_mode == "Morning Free + V11 HTF" and (not is_morning) and (not strict_ok):
+                    continue
+
+            raw_sl = min(lo, vwap_val) - sl_buffer
+            raw_risk = cl - raw_sl
+            capped_risk = min(max(raw_risk, min_sl_pts), max_sl_pts)
+            entry_px = round(cl, 2)
+            sl_px = round(max(1.0, cl - capped_risk), 2)
+            risk_pts = round(max(1.0, entry_px - sl_px), 2)
+            tp_px = round(entry_px + rr_ratio * risk_pts, 2)
+
+            setup = (
+                "VWAP Cut"
+                if bool(row["vwap_cut_up"])
+                else "VWAP Wick Cut"
+                if bool(row["vwap_wick_cut_up"])
+                else "VWAP Bounce"
+            )
+
+            trades_today += 1
+            open_pos = {
+                "setup": setup,
+                "entry_time": f"{date_str} {t_str}",
+                "entry_ts": bar_ts,
+                "entry_price": entry_px,
+                "sl_price": sl_px,
+                "target_price": tp_px,
+                "risk": risk_pts,
+                "be_locked": False,
+            }
+            markers_by_idx[orig_idx] = {
+                "marker_type": f"BUY {option_type}",
+                "marker_price": entry_px,
+            }
+
+    candle_list: list[dict[str, Any]] = []
+    for idx in range(len(df)):
+        r = df.iloc[idx]
+        m = markers_by_idx.get(idx)
+        candle_list.append(
+            {
+                "time": int(r["time"]),
+                "timestamp": r["timestamp"].isoformat(),
+                "date": str(r["date_str"]),
+                "time_str": str(r["time_str"]),
+                "open": round(float(r["open"]), 2),
+                "high": round(float(r["high"]), 2),
+                "low": round(float(r["low"]), 2),
+                "close": round(float(r["close"]), 2),
+                "volume": float(r["volume"]),
+                "oi": _safe_float(r.get("oi")),
+                "iv": _safe_float(r.get("iv")),
+                "delta": _safe_float(r.get("delta")),
+                "gamma": _safe_float(r.get("gamma")),
+                "theta": _safe_float(r.get("theta")),
+                "vega": _safe_float(r.get("vega")),
+                "opt_vwap": round(float(r["opt_vwap"]), 2),
+                "opt_ema": round(float(r["opt_ema"]), 2),
+                "opt_atr": round(float(r["opt_atr"]), 2),
+                "opt_rsi": round(float(r["opt_rsi"]), 2),
+                "signal_buy": bool(r["raw_v4_signal"]),
+                "marker_type": m["marker_type"] if m else None,
+                "marker_price": m["marker_price"] if m else None,
+            }
+        )
+
+    return candle_list, trades
+
+
+def run_expired_options_backtest(payload: dict[str, Any]) -> dict[str, Any]:
+    """Run V4 backtest across one or more selected expired option contracts."""
+    underlying = str(payload.get("underlying", "NSE:NIFTY50-INDEX"))
+    resolution = str(payload.get("resolution", "5"))
+    contracts = payload.get("contracts") or []
+    params = payload.get("params") or {}
+    spot_bias_mode = str(params.get("spot_bias_mode", "OFF (Option Chart Only)"))
+
+    if not contracts:
+        raise ValueError("Select at least one expired option contract to backtest.")
+
+    # Optional Spot V11 bias lookup if user enabled Spot Bias
+    spot_lookup: dict[int, tuple[int, int, int, float, float]] | None = None
+    if spot_bias_mode != "OFF (Option Chart Only)":
+        all_from = min(str(c["range_from"]) for c in contracts)
+        all_to = max(str(c["range_to"]) for c in contracts)
+        spot_from = (datetime.strptime(all_from, "%Y-%m-%d").date() - timedelta(days=10)).strftime("%Y-%m-%d")
+        spot_df = _fetch_spot_for_v11(underlying, spot_from, all_to)
+        if not spot_df.empty:
+            spot_lookup = _build_spot_bias_lookup(spot_df)
+
+    all_trades: list[dict[str, Any]] = []
+    contract_results: list[dict[str, Any]] = []
+    cache_hits = 0
+    api_calls = 0
+
+    for item in contracts:
+        opt_sym = str(item["symbol"])
+        expiry_date = str(item["expiry_date"])
+        range_from = str(item["range_from"])
+        range_to = str(item["range_to"])
+        strike = _safe_float(item.get("strike"))
+        opt_type = str(item.get("option_type") or ("PE" if opt_sym.upper().endswith("PE") else "CE"))
+
+        records, from_cache = fetch_expired_candles_cached(opt_sym, resolution, range_from, range_to)
+        if from_cache:
+            cache_hits += 1
+        else:
+            api_calls += 1
+
+        df_ind = compute_v4_option_indicators(records, params)
+        candles_out, trades_out = backtest_single_expired_contract(
+            df_ind,
+            option_symbol=opt_sym,
+            expiry_date=expiry_date,
+            strike=strike,
+            option_type=opt_type,
+            params=params,
+            spot_lookup=spot_lookup,
+        )
+        all_trades.extend(trades_out)
+        contract_results.append(
+            {
+                "symbol": opt_sym,
+                "expiry_date": expiry_date,
+                "strike": strike,
+                "option_type": opt_type,
+                "from_cache": from_cache,
+                "candle_count": len(candles_out),
+                "trade_count": len(trades_out),
+                "candles": candles_out,
+                "trades": trades_out,
+            }
+        )
+
+    all_trades.sort(key=lambda t: (t["entry_ts"], t["option_symbol"]))
+
+    total_trades = len(all_trades)
+    wins = [t for t in all_trades if t["pnl"] > 0]
+    losses = [t for t in all_trades if t["pnl"] < 0]
+    win_rate = round((len(wins) / total_trades) * 100.0, 2) if total_trades > 0 else 0.0
+    net_points = round(sum(t["points"] for t in all_trades), 2)
+    net_pnl = round(sum(t["pnl"] for t in all_trades), 2)
+    gross_profit = sum(t["pnl"] for t in wins)
+    gross_loss = abs(sum(t["pnl"] for t in losses))
+    profit_factor = round(gross_profit / gross_loss, 2) if gross_loss > 0 else (99.9 if gross_profit > 0 else 0.0)
+
+    cum_pnl = 0.0
+    peak = 0.0
+    max_dd = 0.0
+    for t in all_trades:
+        cum_pnl += t["pnl"]
+        peak = max(peak, cum_pnl)
+        max_dd = max(max_dd, peak - cum_pnl)
+
+    return {
+        "summary": {
+            "total_trades": total_trades,
+            "winning_trades": len(wins),
+            "losing_trades": len(losses),
+            "win_rate": win_rate,
+            "net_points": net_points,
+            "net_pnl": net_pnl,
+            "max_drawdown": round(max_dd, 2),
+            "profit_factor": profit_factor,
+            "contracts_tested": len(contract_results),
+            "cache_hits": cache_hits,
+            "api_calls": api_calls,
+        },
+        "quota": get_expired_quota_status(),
+        "contracts": contract_results,
+        "trades": all_trades,
+    }
+
+
+def _fetch_active_optionchain_map(fyers: Any, underlying: str) -> tuple[str | None, dict[tuple[int, str], str]]:
+    """Fetch current active weekly/monthly expiry date (YYYY-MM-DD) and strike->symbol map."""
+    try:
+        resp = fyers.optionchain({"symbol": underlying, "strikecount": 40, "timestamp": ""})
+        if not isinstance(resp, dict) or resp.get("s") != "ok":
+            return None, {}
+        data = resp.get("data") or {}
+        exp_list = data.get("expiryData") or []
+        active_exp_iso: str | None = None
+        if exp_list and isinstance(exp_list[0], dict) and exp_list[0].get("date"):
+            raw_d = str(exp_list[0]["date"]).strip()
+            try:
+                active_exp_iso = datetime.strptime(raw_d, "%d-%m-%Y").strftime("%Y-%m-%d")
+            except ValueError:
+                active_exp_iso = raw_d[:10]
+
+        sym_map: dict[tuple[int, str], str] = {}
+        for item in data.get("optionsChain") or []:
+            sp = item.get("strike_price")
+            ot = item.get("option_type")
+            sym = item.get("symbol")
+            if sp is not None and float(sp) > 0 and ot in ("CE", "PE") and sym:
+                sym_map[(int(round(float(sp))), str(ot))] = str(sym)
+        return active_exp_iso, sym_map
+    except Exception:
+        return None, {}
+
+
+def fetch_expired_daily_candles_cached(
+    option_symbol: str,
+    resolution: str,
+    trade_date: str,
+    expiry_date: str | None = None,
+) -> tuple[list[dict[str, Any]], bool, bool]:
+    """Load full-day option candles (09:15-15:30 IST).
+
+    For active/unexpired contracts (expiry_date >= today), uses standard fyers.history()
+    with 0 Expired F&O quota impact. Returns (records, from_cache, used_expired_api).
+    """
+    cached = get_cached_expired_daily(option_symbol, resolution, trade_date)
+    if cached is not None:
+        return cached, True, False
+
+    fyers = get_fyers_client_if_connected()
+    if fyers is None:
+        raise ValueError("Fyers API is not connected. Please connect your Fyers token in Fyers & Manual first.")
+
+    today_str = _today_ist_str()
+    is_active = bool(expiry_date and expiry_date >= today_str)
+
+    if is_active:
+        time.sleep(0.25)
+        resp = fyers.history(
+            {
+                "symbol": option_symbol,
+                "resolution": resolution,
+                "date_format": "1",
+                "range_from": trade_date,
+                "range_to": trade_date,
+                "cont_flag": "1",
+            }
+        )
+        if not isinstance(resp, dict):
+            raise ValueError(f"Unexpected history() response for active {option_symbol} ({trade_date}): {resp}")
+        status = resp.get("s")
+        if status == "no_data":
+            return [], False, False
+        if status != "ok":
+            raise ValueError(
+                f"Fyers history() failed for active {option_symbol} ({trade_date}): {resp.get('message', resp)}"
+            )
+        records = _candles_to_records(resp.get("candles") or [])
+        if records:
+            save_cached_expired_daily(option_symbol, resolution, trade_date, records)
+        return records, False, False
+
+    time.sleep(0.35)
+    resp = fyers.fno_historical_data(
+        {
+            "symbol": option_symbol,
+            "resolution": resolution,
+            "date_format": "1",
+            "range_from": trade_date,
+            "range_to": trade_date,
+            "include_oi": 1,
+            "include_greeks": 1,
+        }
+    )
+    increment_fyers_daily_usage(today_str, 1)
+
+    if not isinstance(resp, dict):
+        raise ValueError(f"Unexpected fno_historical_data response for {option_symbol} ({trade_date}): {resp}")
+
+    status = resp.get("s")
+    if status == "no_data":
+        return [], False, True
+    if status != "ok":
+        raise ValueError(
+            f"Fyers fno_historical_data failed for {option_symbol} ({trade_date}): {resp.get('message', resp)}"
+        )
+
+    records = _candles_to_records(resp.get("candles") or [])
+    if records:
+        save_cached_expired_daily(option_symbol, resolution, trade_date, records)
+    return records, False, True
+
+
+def _match_strike_symbol(contracts: list[dict[str, Any]], strike: int, opt_type: str) -> str | None:
+    for c in contracts:
+        if c["option_type"] == opt_type and c["strike"] is not None and int(round(c["strike"])) == strike:
+            return c["symbol"]
+    return None
+
+
+def scan_trading_days_v3(
+    underlying: str,
+    range_from: str,
+    range_to: str,
+    resolution: str = "5",
+) -> dict[str, Any]:
+    """Step 1: Scan Spot 09:15 Open -> ATM Strike + Spot V11 Bias (0 Expired F&O Quota)."""
+    fyers = get_fyers_client_if_connected()
+    if fyers is None:
+        raise ValueError("Fyers API is not connected. Please connect your Fyers token in Fyers & Manual first.")
+
+    try:
+        start_dt = datetime.strptime(str(range_from).strip()[:10], "%Y-%m-%d").date()
+        end_dt = datetime.strptime(str(range_to).strip()[:10], "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise ValueError("Dates must be formatted as YYYY-MM-DD.") from exc
+
+    max_end = datetime.now(IST).date() - timedelta(days=1)
+    if end_dt > max_end:
+        end_dt = max_end
+    if start_dt > end_dt:
+        start_dt = end_dt - timedelta(days=30)
+
+    # Fetch Spot with 12-day warmup for V11 ATR(14)/15m/30m structure
+    warmup_start = (start_dt - timedelta(days=12)).strftime("%Y-%m-%d")
+    spot_df = _fetch_spot_for_v11(underlying, warmup_start, end_dt.strftime("%Y-%m-%d"))
+    if spot_df.empty:
+        raise ValueError(f"No Spot candles returned for {underlying} between {start_dt} and {end_dt}.")
+
+    spot_lookup = _build_spot_bias_lookup(spot_df)
+
+    # Fetch expiries covering [start_dt, end_dt + 10 days (clamped to max_end)]
+    exp_res = fetch_expiry_dates_v3(
+        symbol=underlying,
+        range_from=start_dt.strftime("%Y-%m-%d"),
+        range_to=end_dt.strftime("%Y-%m-%d"),
+    )
+    expiry_dates = exp_res["expiry_dates"]
+    active_exp_iso, active_sym_map = _fetch_active_optionchain_map(fyers, underlying)
+    today_str = _today_ist_str()
+
+    if not expiry_dates and not active_exp_iso:
+        raise ValueError(f"No expired or active weekly option dates found for {underlying} in that range.")
+
+    strike_step = 100 if "SENSEX" in underlying.upper() else 50
+    cached_keys = list_cached_expired_daily_keys(resolution)
+
+    spot_df["date_str"] = spot_df["timestamp"].dt.strftime("%Y-%m-%d")
+    spot_df["time_obj"] = spot_df["timestamp"].dt.time
+    target_days = spot_df[
+        (spot_df["date_str"] >= start_dt.strftime("%Y-%m-%d"))
+        & (spot_df["date_str"] <= end_dt.strftime("%Y-%m-%d"))
+    ]
+
+    days_out: list[dict[str, Any]] = []
+    for date_str, day_df in target_days.groupby("date_str", sort=True):
+        # Active weekly expiry >= D (expired calendar first, then current active optionchain)
+        active_exp = next((e for e in expiry_dates if e >= date_str), None)
+        is_active_contract = False
+        if active_exp is None and active_exp_iso and active_exp_iso >= date_str:
+            active_exp = active_exp_iso
+            is_active_contract = True
+        elif active_exp is not None and active_exp >= today_str:
+            is_active_contract = True
+
+        if active_exp is None:
+            continue
+
+        day_df = day_df.sort_values("timestamp")
+        first_row = day_df.iloc[0]
+        spot_open = round(float(first_row["open"]), 2)
+        atm_strike = int(round(spot_open / strike_step) * strike_step)
+
+        if is_active_contract:
+            ce_symbol = active_sym_map.get((atm_strike, "CE"))
+            pe_symbol = active_sym_map.get((atm_strike, "PE"))
+        else:
+            contracts_res = fetch_expired_contracts_v3(underlying, active_exp, "ALL")
+            contracts = contracts_res["contracts"]
+            ce_symbol = _match_strike_symbol(contracts, atm_strike, "CE")
+            pe_symbol = _match_strike_symbol(contracts, atm_strike, "PE")
+
+        # Evaluate Spot V11 Bias across 09:15-12:00 IST morning window
+        morning_df = day_df[day_df["time_obj"] <= dt_time(12, 0)]
+        call_votes = 0
+        put_votes = 0
+        last_bias = 0
+        for _, mr in morning_df.iterrows():
+            ts = int(mr["timestamp"].timestamp())
+            s5, s15, s30, _, _ = spot_lookup.get(ts, (0, 0, 0, 0.0, 0.0))
+            htf_bias = 1 if (s15 + s30) > 0 else (-1 if (s15 + s30) < 0 else 0)
+            early_bias = s15 if (s15 != 0 and s15 == s5) else 0
+            b = htf_bias if htf_bias != 0 else early_bias
+            if b == 1:
+                call_votes += 1
+            elif b == -1:
+                put_votes += 1
+            if b != 0:
+                last_bias = b
+
+        if last_bias == 1 and call_votes > put_votes:
+            spot_bias = "CALL"
+        elif last_bias == -1 and put_votes > call_votes:
+            spot_bias = "PUT"
+        elif call_votes >= put_votes + 3:
+            spot_bias = "CALL"
+        elif put_votes >= call_votes + 3:
+            spot_bias = "PUT"
+        else:
+            spot_bias = "NEUTRAL"
+
+        days_out.append(
+            {
+                "date": date_str,
+                "expiry_date": active_exp,
+                "is_active": is_active_contract,
+                "spot_open": spot_open,
+                "atm_strike": atm_strike,
+                "spot_bias": spot_bias,
+                "ce_symbol": ce_symbol,
+                "pe_symbol": pe_symbol,
+                "ce_cached": bool(ce_symbol and (ce_symbol, date_str) in cached_keys),
+                "pe_cached": bool(pe_symbol and (pe_symbol, date_str) in cached_keys),
+            }
+        )
+
+    return {
+        "underlying": underlying,
+        "resolution": resolution,
+        "days": days_out,
+        "quota": get_expired_quota_status(),
+    }
+
+
+def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
+    """Step 2 & 3: Quota-safe batch backtest on Auto-ATM single-day contracts (12:00 PM entry cutoff)."""
+    underlying = str(payload.get("underlying", "NSE:NIFTY50-INDEX"))
+    resolution = str(payload.get("resolution", "5"))
+    days = payload.get("days") or []
+    side_mode = str(payload.get("side_mode", "V11_GUIDED"))
+    max_uncached_calls = payload.get("max_uncached_calls")
+    if max_uncached_calls is not None:
+        max_uncached_calls = int(max_uncached_calls)
+    params = dict(payload.get("params") or {})
+    # Enforce 12:00 PM default new-entry cutoff and Morning Free + V11 HTF if not overridden
+    params.setdefault("end_hour", 12)
+    params.setdefault("end_min", 0)
+    params.setdefault("spot_bias_mode", "Morning Free + V11 HTF")
+
+    if not days:
+        raise ValueError("Select at least one trading day from Step 1 to backtest.")
+
+    spot_bias_mode = str(params.get("spot_bias_mode", "Morning Free + V11 HTF"))
+    spot_lookup: dict[int, tuple[int, int, int, float, float]] | None = None
+    if spot_bias_mode != "OFF (Option Chart Only)":
+        all_from = min(str(d["date"]) for d in days)
+        all_to = max(str(d["date"]) for d in days)
+        spot_from = (datetime.strptime(all_from, "%Y-%m-%d").date() - timedelta(days=12)).strftime("%Y-%m-%d")
+        spot_df = _fetch_spot_for_v11(underlying, spot_from, all_to)
+        if not spot_df.empty:
+            spot_lookup = _build_spot_bias_lookup(spot_df)
+
+    # Build ordered list of (day_obj, option_symbol, option_type) targets
+    targets: list[tuple[dict[str, Any], str, str]] = []
+    for d in days:
+        bias = str(d.get("spot_bias", "NEUTRAL")).upper()
+        ce_sym = d.get("ce_symbol")
+        pe_sym = d.get("pe_symbol")
+        if side_mode == "V11_GUIDED":
+            if bias == "CALL" and ce_sym:
+                targets.append((d, str(ce_sym), "CE"))
+            elif bias == "PUT" and pe_sym:
+                targets.append((d, str(pe_sym), "PE"))
+            else:
+                if ce_sym:
+                    targets.append((d, str(ce_sym), "CE"))
+                if pe_sym:
+                    targets.append((d, str(pe_sym), "PE"))
+        elif side_mode == "CE_ONLY" and ce_sym:
+            targets.append((d, str(ce_sym), "CE"))
+        elif side_mode == "PE_ONLY" and pe_sym:
+            targets.append((d, str(pe_sym), "PE"))
+        elif side_mode == "BOTH":
+            if ce_sym:
+                targets.append((d, str(ce_sym), "CE"))
+            if pe_sym:
+                targets.append((d, str(pe_sym), "PE"))
+
+    all_trades: list[dict[str, Any]] = []
+    contract_results: list[dict[str, Any]] = []
+    cache_hits = 0
+    api_calls = 0
+    skipped_batch = 0
+
+    for d_obj, opt_sym, opt_type in targets:
+        trade_date = str(d_obj["date"])
+        expiry_date = str(d_obj["expiry_date"])
+        strike = _safe_float(d_obj.get("atm_strike"))
+        is_active_contract = bool(d_obj.get("is_active")) or (expiry_date >= _today_ist_str())
+
+        is_cached = get_cached_expired_daily(opt_sym, resolution, trade_date) is not None
+        if (
+            not is_cached
+            and not is_active_contract
+            and max_uncached_calls is not None
+            and api_calls >= max_uncached_calls
+        ):
+            skipped_batch += 1
+            continue
+
+        records, from_cache, used_expired_api = fetch_expired_daily_candles_cached(
+            opt_sym, resolution, trade_date, expiry_date=expiry_date
+        )
+        if from_cache:
+            cache_hits += 1
+        elif used_expired_api:
+            api_calls += 1
+
+        df_ind = compute_v4_option_indicators(records, params)
+        candles_out, trades_out = backtest_single_expired_contract(
+            df_ind,
+            option_symbol=opt_sym,
+            expiry_date=expiry_date,
+            strike=strike,
+            option_type=opt_type,
+            params=params,
+            spot_lookup=spot_lookup,
+        )
+        all_trades.extend(trades_out)
+        contract_results.append(
+            {
+                "symbol": opt_sym,
+                "date": trade_date,
+                "expiry_date": expiry_date,
+                "strike": strike,
+                "option_type": opt_type,
+                "from_cache": from_cache,
+                "candle_count": len(candles_out),
+                "trade_count": len(trades_out),
+                "candles": candles_out,
+                "trades": trades_out,
+            }
+        )
+
+    all_trades.sort(key=lambda t: (t["entry_ts"], t["option_symbol"]))
+
+    total_trades = len(all_trades)
+    wins = [t for t in all_trades if t["pnl"] > 0]
+    losses = [t for t in all_trades if t["pnl"] < 0]
+    win_rate = round((len(wins) / total_trades) * 100.0, 2) if total_trades > 0 else 0.0
+    net_points = round(sum(t["points"] for t in all_trades), 2)
+    net_pnl = round(sum(t["pnl"] for t in all_trades), 2)
+    gross_profit = sum(t["pnl"] for t in wins)
+    gross_loss = abs(sum(t["pnl"] for t in losses))
+    profit_factor = round(gross_profit / gross_loss, 2) if gross_loss > 0 else (99.9 if gross_profit > 0 else 0.0)
+
+    cum_pnl = 0.0
+    peak = 0.0
+    max_dd = 0.0
+    for t in all_trades:
+        cum_pnl += t["pnl"]
+        peak = max(peak, cum_pnl)
+        max_dd = max(max_dd, peak - cum_pnl)
+
+    return {
+        "summary": {
+            "total_trades": total_trades,
+            "winning_trades": len(wins),
+            "losing_trades": len(losses),
+            "win_rate": win_rate,
+            "net_points": net_points,
+            "net_pnl": net_pnl,
+            "max_drawdown": round(max_dd, 2),
+            "profit_factor": profit_factor,
+            "contracts_tested": len(contract_results),
+            "cache_hits": cache_hits,
+            "api_calls": api_calls,
+            "skipped_due_to_batch_limit": skipped_batch,
+        },
+        "setup_breakdown": _build_setup_breakdown(all_trades),
+        "quota": get_expired_quota_status(),
+        "contracts": contract_results,
+        "trades": all_trades,
+    }
+
+
+def _build_setup_breakdown(trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Aggregate trades, win rate, net points, and net P&L by Setup Type."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for t in trades:
+        s = str(t.get("setup") or "Other")
+        groups.setdefault(s, []).append(t)
+
+    out: list[dict[str, Any]] = []
+    for setup_name in ["VWAP Cut", "VWAP Wick Cut", "VWAP Bounce"]:
+        rows = groups.pop(setup_name, [])
+        if not rows:
+            continue
+        wins = sum(1 for r in rows if r["pnl"] > 0)
+        losses = sum(1 for r in rows if r["pnl"] < 0)
+        out.append(
+            {
+                "setup": setup_name,
+                "trades": len(rows),
+                "wins": wins,
+                "losses": losses,
+                "win_rate": round((wins / len(rows)) * 100.0, 2),
+                "net_points": round(sum(r["points"] for r in rows), 2),
+                "net_pnl": round(sum(r["pnl"] for r in rows), 2),
+            }
+        )
+    for setup_name, rows in sorted(groups.items()):
+        wins = sum(1 for r in rows if r["pnl"] > 0)
+        losses = sum(1 for r in rows if r["pnl"] < 0)
+        out.append(
+            {
+                "setup": setup_name,
+                "trades": len(rows),
+                "wins": wins,
+                "losses": losses,
+                "win_rate": round((wins / len(rows)) * 100.0, 2),
+                "net_points": round(sum(r["points"] for r in rows), 2),
+                "net_pnl": round(sum(r["pnl"] for r in rows), 2),
+            }
+        )
+    return out
