@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-DB_PATH = Path(__file__).resolve().parent / "prajwal_algo.db"
+DB_PATH = Path(__file__).resolve().parent / "pj_algo.db"
 
 
 @contextmanager

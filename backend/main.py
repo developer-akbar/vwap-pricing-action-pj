@@ -1,4 +1,4 @@
-"""FastAPI entry point for Prajwal VWAP & Price Action Algo Studio."""
+"""FastAPI entry point for PJ VWAP & Price Action Algo Studio."""
 
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ from strategy_engine import (
 init_db()
 
 app = FastAPI(
-    title="Prajwal VWAP & Price Action Algo Studio",
+    title="PJ VWAP & Price Action Algo Studio",
     version="1.0.0",
 )
 
@@ -531,7 +531,7 @@ def export_backtest_csv() -> StreamingResponse:
         writer.writerow({k: t.get(k, "") for k in fieldnames})
 
     output.seek(0)
-    filename = f"prajwal_backtest_{latest['underlying'].replace(':', '_')}.csv"
+    filename = f"pj_backtest_{latest['underlying'].replace(':', '_')}.csv"
     return StreamingResponse(
         iter([output.getvalue()]),
         media_type="text/csv",
@@ -584,7 +584,7 @@ def export_backtest_xlsx() -> StreamingResponse:
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
-    filename = f"prajwal_backtest_{latest['underlying'].replace(':', '_')}.xlsx"
+    filename = f"pj_backtest_{latest['underlying'].replace(':', '_')}.xlsx"
     return StreamingResponse(
         buf,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

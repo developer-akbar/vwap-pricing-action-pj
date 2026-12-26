@@ -1,5 +1,5 @@
 //@version=6
-indicator("Prajwal 8 Candlestick Reversals V2 (Filtered + Position Boxes)", overlay=true, max_labels_count=500, max_lines_count=300, max_boxes_count=200)
+indicator("PJ 8 Candlestick Reversals V2 (Filtered + Position Boxes)", overlay=true, max_labels_count=500, max_lines_count=300, max_boxes_count=200)
 
 // ============================================================================
 // V2 Upgrades over V1:
@@ -271,7 +271,7 @@ plotshape(showCandleSignals and buyPutConfirmed, title="Candle BUY PUT", style=s
 plotshape(showVwapSignals and vwapBuySignal, title="VWAP BUY", style=shape.triangleup, location=location.belowbar, color=color.aqua, size=size.small)
 plotshape(showVwapSignals and vwapSellSignal, title="VWAP SELL", style=shape.triangledown, location=location.abovebar, color=color.orange, size=size.small)
 
-alertcondition(buyCallConfirmed, title="V2 Candle BUY CALL", message="Prajwal V2: Confirmed Candle BUY CALL!")
-alertcondition(buyPutConfirmed, title="V2 Candle BUY PUT", message="Prajwal V2: Confirmed Candle BUY PUT!")
-alertcondition(vwapBuySignal, title="V2 VWAP BUY", message="Prajwal V2: VWAP Breakout BUY!")
-alertcondition(vwapSellSignal, title="V2 VWAP SELL", message="Prajwal V2: VWAP Breakdown SELL!")
+alertcondition(buyCallConfirmed, title="V2 Candle BUY CALL", message="PJ V2: Confirmed Candle BUY CALL!")
+alertcondition(buyPutConfirmed, title="V2 Candle BUY PUT", message="PJ V2: Confirmed Candle BUY PUT!")
+alertcondition(vwapBuySignal, title="V2 VWAP BUY", message="PJ V2: VWAP Breakout BUY!")
+alertcondition(vwapSellSignal, title="V2 VWAP SELL", message="PJ V2: VWAP Breakdown SELL!")

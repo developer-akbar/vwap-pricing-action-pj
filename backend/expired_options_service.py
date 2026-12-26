@@ -370,7 +370,7 @@ def compute_v4_option_indicators(
     records: list[dict[str, Any]],
     params: dict[str, Any],
 ) -> pd.DataFrame:
-    """Vectorized Python/pandas port of Prajwal_Option_VWAP_V11_Buyer_V4.pine."""
+    """Vectorized Python/pandas port of PJ_Option_VWAP_V11_Buyer_V4.pine."""
     if not records:
         return pd.DataFrame()
 

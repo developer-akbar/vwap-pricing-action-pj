@@ -1,5 +1,5 @@
 //@version=6
-indicator("Prajwal 8 Candlestick Reversals + Confirmation", overlay=true, max_labels_count=500, max_lines_count=200)
+indicator("PJ 8 Candlestick Reversals + Confirmation", overlay=true, max_labels_count=500, max_lines_count=200)
 
 // ============================================================================
 // Institutional / Steve Nison & Thomas Bulkowski Definitions + Confirmation
@@ -146,5 +146,5 @@ if barstate.isconfirmed
 plotshape(buyCallConfirmed, title="Confirmed BUY CALL", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.small)
 plotshape(buyPutConfirmed, title="Confirmed BUY PUT", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.small)
 
-alertcondition(buyCallConfirmed, title="BUY CALL (Confirmed Reversal)", message="Prajwal 8-Pattern: Confirmed BUY CALL reversal signal!")
-alertcondition(buyPutConfirmed, title="BUY PUT (Confirmed Reversal)", message="Prajwal 8-Pattern: Confirmed BUY PUT reversal signal!")
+alertcondition(buyCallConfirmed, title="BUY CALL (Confirmed Reversal)", message="PJ 8-Pattern: Confirmed BUY CALL reversal signal!")
+alertcondition(buyPutConfirmed, title="BUY PUT (Confirmed Reversal)", message="PJ 8-Pattern: Confirmed BUY PUT reversal signal!")

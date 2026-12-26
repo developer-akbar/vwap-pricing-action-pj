@@ -1,5 +1,5 @@
 //@version=6
-indicator("Prajwal Option VWAP Buyer (V11 Spot Bias)", overlay=true, max_labels_count=400, max_lines_count=200, max_boxes_count=200)
+indicator("PJ Option VWAP Buyer (V11 Spot Bias)", overlay=true, max_labels_count=400, max_lines_count=200, max_boxes_count=200)
 
 // ============================================================================
 // Apply this indicator directly on a NIFTY CE or PE Option Strike 5m chart.

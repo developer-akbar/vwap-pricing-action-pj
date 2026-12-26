@@ -1,13 +1,14 @@
 //@version=6
-indicator("Prajwal Option VWAP Buyer V3 (9 EMA + 09:20 + Morning Reversal)", overlay=true, max_labels_count=400, max_lines_count=200, max_boxes_count=200)
+indicator("PJ Option VWAP Buyer V4 (Pure VWAP Only — No EMA Bounce)", overlay=true, max_labels_count=400, max_lines_count=200, max_boxes_count=200)
 
 // ============================================================================
-// V3 Upgrades over V2 (for NIFTY CE / PE Option Strike 5m charts):
-// 1. Configurable Option EMA (default 9 EMA) + Rising EMA slope filter
-// 2. Starts at 09:20 IST (2nd candle) by default -> catches 09:20 rallies
-// 3. 3-Mode Spot Bias: "Morning Free (09:20-10:15) + V11 HTF", "Strict V11", or "OFF"
-// 4. VWAP Cut OR VWAP Bounce OR 9-EMA Pullback Bounce (catches 10:05 breakouts)
-// 5. Configurable Max Trades/Day & Immediate Re-Entry after an SL hit
+// V4 Upgrades over V3 (for NIFTY CE / PE Option Strike 5m charts):
+// 1. PURE VWAP ONLY: Removed EMA Bounce completely (eliminates late choppy entries).
+// 2. Triggers ONLY on VWAP Cut (open <= VWAP & close > VWAP) or optional
+//    direct VWAP Touch/Bounce (low near VWAP & close > VWAP).
+// 3. Starts at 09:20 IST (2nd candle) + Morning Free (09:20-10:15) + V11 HTF Bias.
+// 4. EMA kept purely visual (and optional slope filter OFF by default).
+// 5. +1.0R Breakeven Lock & Immediate Re-Entry after SL (up to Max Trades/Day).
 // ============================================================================
 
 // --- Inputs ---
@@ -18,18 +19,22 @@ v11Bars          = input.int(2, "V11 Swing Bars", minval=1, maxval=5)
 v11AtrMult       = input.float(1.25, "V11 Min Reversal in ATR", minval=0.25, step=0.25)
 
 startHour        = input.int(9, "Start Hour (IST)", minval=9, maxval=14)
-startMin         = input.int(20, "Start Minute (IST — 20 = 2nd Candle)", minval=15, maxval=55, step=5)
+startMin         = input.int(15, "Start Minute (IST — 15 = Include 1st Candle)", minval=15, maxval=55, step=5)
 endHour          = input.int(14, "Last Entry Hour (IST)", minval=12, maxval=15)
 endMin           = input.int(45, "Last Entry Minute (IST)", minval=0, maxval=55, step=5)
-maxTradesPerDay  = input.int(3, "Max Trades Per Day (Allows Re-Entry After SL)", minval=1, maxval=10)
+maxTradesPerDay  = input.int(2, "Max Trades Per Day (Allows Re-Entry After SL)", minval=1, maxval=10)
 
-optEmaLen        = input.int(9, "Option Trend / Bounce EMA Length", minval=3, maxval=30)
-requireRisingEma = input.bool(true, "Require Rising Option EMA (Filters Dead Bounces)")
-vwapBodyPct      = input.float(0.45, "Min Bullish Body Fraction", minval=0.20, maxval=0.90, step=0.05)
-bounceTolPct     = input.float(0.6, "VWAP / EMA Bounce Tolerance (%)", minval=0.1, maxval=2.5, step=0.1)
+vwapBodyPct      = input.float(0.4, "VWAP Breakout Min Body Fraction", minval=0.15, maxval=0.90, step=0.05)
+closeTopPct      = input.float(0.4, "Max Upper Wick for Bullish Close (Fraction of Range)", minval=0.10, maxval=0.60, step=0.05)
+allowWickVwapCut = input.bool(true, "Allow Low-Below-VWAP Rejection Cut (Hammer/Wick Cut)")
+allowVwapBounce  = input.bool(false, "Allow Direct VWAP Bounce (Low Touches Above VWAP)")
+vwapBounceTolPct = input.float(0.5, "VWAP Touch Tolerance (%)", minval=0.1, maxval=2.0, step=0.1)
 maxExtendAtr     = input.float(2.8, "Max Close Distance Above VWAP (in ATR)", minval=1.0, maxval=6.0, step=0.2)
 useRsiFilter     = input.bool(true, "Use Option RSI Exhaustion Guard")
 rsiMaxBuy        = input.float(75.0, "Max Option RSI for Entry", minval=55, maxval=90)
+
+optEmaLen        = input.int(9, "Visual Reference EMA Length", minval=3, maxval=30)
+requireRisingEma = input.bool(false, "Optional: Require Rising Reference EMA")
 
 rrRatio          = input.float(1.5, "Risk-to-Reward Ratio", minval=1.0, step=0.5)
 useBreakeven     = input.bool(true, "Lock Breakeven (+1 pt) at +1.0R")
@@ -38,7 +43,7 @@ maxSlPts         = input.float(25.0, "Max Option SL (Points)", minval=8.0, step=
 slBuffer         = input.float(1.0, "SL Buffer Below Candle/VWAP (Pts)", minval=0.0, step=0.5)
 
 showVwap         = input.bool(true, "Show Option Intraday VWAP")
-showOptEma       = input.bool(true, "Show Option Bounce EMA")
+showOptEma       = input.bool(false, "Show Reference EMA Line")
 showBoxes        = input.bool(true, "Draw Long Position Boxes (TP/SL)")
 showPanel        = input.bool(true, "Show V11 Alignment Status Panel")
 
@@ -119,7 +124,7 @@ biasText(int d) =>
 wordText(int d) =>
     na(d) ? "?" : d == 1 ? "Up" : d == -1 ? "Down" : "Flat"
 
-// --- Option Chart Indicators (Intraday VWAP, Configurable EMA, ATR 14, RSI 14) ---
+// --- Option Chart Indicators (Pure Intraday VWAP, ATR 14, RSI 14, Visual EMA) ---
 rng     = math.max(high - low, syminfo.mintick)
 body    = math.abs(close - open)
 isGreen = close > open
@@ -141,7 +146,7 @@ optAtr  = ta.atr(14)
 optRsi  = ta.rsi(close, 14)
 
 plot(showVwap ? optVwap : na, "Option VWAP", color=color.new(color.yellow, 0), linewidth=2)
-plot(showOptEma ? optEma : na, "Option Bounce EMA", color=color.new(color.aqua, 15), linewidth=2)
+plot(showOptEma ? optEma : na, "Reference EMA", color=color.new(color.aqua, 20), linewidth=1)
 
 // --- Session Time Window & Bias Gate (IST) ---
 istHour   = hour(time, "Asia/Kolkata")
@@ -152,10 +157,10 @@ endMins   = endHour * 60 + endMin
 inWindow  = istMins >= startMins and istMins <= endMins
 isMorning = istMins < (10 * 60 + 15)
 
-microConflict = not na(spot5) and spotBias != 0 and spot5 * spotBias < 0
-strictAligned = not microConflict and ((isCEChart and spotBias == 1) or (isPEChart and spotBias == -1))
-morningAligned = (isCEChart and (na(spot5) or spot5 >= 0)) or (isPEChart and (na(spot5) or spot5 <= 0))
-isAligned = spotBiasMode == "OFF (Option Chart Only)" ? true : spotBiasMode == "Strict V11 Spot Bias" ? strictAligned : (isMorning ? morningAligned : strictAligned)
+microConflict  = not na(spot5) and spotBias != 0 and spot5 * spotBias < 0
+strictAligned  = not microConflict and ((isCEChart and spotBias == 1) or (isPEChart and spotBias == -1))
+// In Morning Free mode (09:15-10:15 IST), do NOT let lagging prior-day spot5 block clean morning VWAP cuts
+isAligned      = spotBiasMode == "OFF (Option Chart Only)" ? true : spotBiasMode == "Strict V11 Spot Bias" ? strictAligned : (isMorning ? true : strictAligned)
 
 // --- Daily Trade Counter & Position State ---
 var int   tradesToday  = 0
@@ -194,19 +199,21 @@ if barstate.isconfirmed and posSide == 1
         if showBoxes and not na(posLossBox)
             box.set_bottom(posLossBox, posSL)
 
-// Evaluate Option VWAP Cut / VWAP Bounce / EMA Bounce BUY Signal
+// Evaluate PURE VWAP Breakout (VWAP Cut OR Wick-Rejection VWAP Cut OR Optional Direct VWAP Bounce)
 vwapCutUp     = open <= optVwap and close > optVwap
-vwapBounceUp  = close > optVwap and low <= optVwap * (1.0 + bounceTolPct / 100.0)
-emaBounceUp   = close > optVwap and close > optEma and low <= optEma * (1.0 + bounceTolPct / 100.0)
+vwapWickCutUp = allowWickVwapCut and low < optVwap and close > optVwap
+vwapBounceUp  = allowVwapBounce and close > optVwap and low <= optVwap * (1.0 + vwapBounceTolPct / 100.0)
 emaSlopeOk    = not requireRisingEma or (optEma > optEma[1])
-strongBullBar = isGreen and (body >= vwapBodyPct * rng)
+// Strong bull bar: either solid body >= vwapBodyPct, OR Hammer-style rejection closing in top 35% of range
+strongClose   = (high - close) <= closeTopPct * rng
+strongBullBar = isGreen and ((body >= vwapBodyPct * rng) or (strongClose and body >= 0.20 * rng))
 notExtended   = na(optAtr) or optAtr <= 0 or (close - optVwap) <= maxExtendAtr * optAtr
 rsiOk         = not useRsiFilter or (optRsi <= rsiMaxBuy)
 
-if barstate.isconfirmed and posSide == 0 and tradesToday < maxTradesPerDay and inWindow and isAligned and emaSlopeOk and (vwapCutUp or vwapBounceUp or emaBounceUp) and strongBullBar and notExtended and rsiOk
+if barstate.isconfirmed and posSide == 0 and tradesToday < maxTradesPerDay and inWindow and isAligned and emaSlopeOk and (vwapCutUp or vwapWickCutUp or vwapBounceUp) and strongBullBar and notExtended and rsiOk
     buyTriggered := true
     tradesToday  += 1
-    rawSL = math.min(low, math.min(optVwap, optEma)) - slBuffer
+    rawSL = math.min(low, optVwap) - slBuffer
     rawRisk = close - rawSL
     cappedRisk = math.min(math.max(rawRisk, minSlPts), maxSlPts)
     posSide   := 1
@@ -222,11 +229,11 @@ if barstate.isconfirmed and posSide == 0 and tradesToday < maxTradesPerDay and i
         posEntryLine := line.new(bar_index, posEntry, bar_index + 1, posEntry, color=color.yellow, width=1, style=line.style_dashed)
 
     sideTag   = isCEChart ? "BUY CE" : isPEChart ? "BUY PE" : "BUY OPT"
-    setupType = vwapCutUp ? "VWAP Cut" : vwapBounceUp ? "VWAP Bounce" : str.tostring(optEmaLen) + " EMA Bounce"
+    setupType = vwapCutUp ? "VWAP Cut" : vwapWickCutUp ? "VWAP Wick Cut" : "VWAP Bounce"
     label.new(bar_index, posSL - rng * 0.2, sideTag + " (" + setupType + ")\nEntry: " + str.tostring(posEntry, format.mintick) + "\nSL: " + str.tostring(posSL, format.mintick) + " | TP: " + str.tostring(posTarget, format.mintick), style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
 
-plotshape(buyTriggered, title="Option V3 BUY", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.small)
-alertcondition(buyTriggered, title="Option V3 BUY", message="Prajwal V3: Option VWAP / EMA BUY triggered!")
+plotshape(buyTriggered, title="Option V4 VWAP BUY", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.small)
+alertcondition(buyTriggered, title="Option V4 VWAP BUY", message="PJ V4: Pure Option VWAP Breakout BUY triggered!")
 
 // --- Status Panel (Top Right) ---
 var table panel = table.new(position.top_right, 2, 6, border_width=1)
@@ -242,7 +249,7 @@ if showPanel and barstate.islast
     table.cell(panel, 1, 2, sideLabel, bgcolor=color.black, text_color=color.white, text_size=size.small)
     table.cell(panel, 0, 3, "Status", bgcolor=color.navy, text_color=color.white, text_size=size.small)
     table.cell(panel, 1, 3, alignText, bgcolor=alignCol, text_color=color.white, text_size=size.small)
-    table.cell(panel, 0, 4, "Option VWAP / " + str.tostring(optEmaLen) + "E", bgcolor=color.navy, text_color=color.white, text_size=size.small)
-    table.cell(panel, 1, 4, str.tostring(optVwap, format.mintick) + " / " + str.tostring(optEma, format.mintick), bgcolor=color.black, text_color=color.yellow, text_size=size.small)
+    table.cell(panel, 0, 4, "Option VWAP", bgcolor=color.navy, text_color=color.white, text_size=size.small)
+    table.cell(panel, 1, 4, str.tostring(optVwap, format.mintick), bgcolor=color.black, text_color=color.yellow, text_size=size.small)
     table.cell(panel, 0, 5, "Trades Today", bgcolor=color.navy, text_color=color.white, text_size=size.small)
     table.cell(panel, 1, 5, str.tostring(tradesToday) + " / " + str.tostring(maxTradesPerDay) + (posSide == 1 ? (beLocked ? " (BE)" : " (OPEN)") : ""), bgcolor=posSide == 1 ? color.teal : color.black, text_color=color.white, text_size=size.small)

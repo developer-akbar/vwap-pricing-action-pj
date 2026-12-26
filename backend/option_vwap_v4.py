@@ -1,6 +1,6 @@
-"""Prajwal Option VWAP V11 Buyer V4 — Python Backtest Engine.
+"""PJ Option VWAP V11 Buyer V4 — Python Backtest Engine.
 
-Mirrors `Prajwal_Option_VWAP_V11_Buyer_V4.pine` on historical 5m Spot + Option data:
+Mirrors `PJ_Option_VWAP_V11_Buyer_V4.pine` on historical 5m Spot + Option data:
 - Spot V11 Swing Structure on 5m / 15m / 30m (zero lookahead).
 - Morning Free (09:15-10:15 IST) + V11 HTF Alignment (10:15-14:45 IST).
 - Pure Option Intraday VWAP Cut / Wick-Cut entry (no EMA bounce).
@@ -182,7 +182,7 @@ def run_option_vwap_v4_backtest(
     spot_df: pd.DataFrame | None = None,
     progress_cb: Any = None,
 ) -> dict[str, Any]:
-    """Backtest Prajwal Option VWAP V11 Buyer V4 (Pure VWAP Cut + Morning Free + BE Lock)."""
+    """Backtest PJ Option VWAP V11 Buyer V4 (Pure VWAP Cut + Morning Free + BE Lock)."""
     from strategy_engine import (
         EOD_EXIT_TIME,
         IST,

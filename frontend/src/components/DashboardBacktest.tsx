@@ -169,7 +169,7 @@ export const DashboardBacktest: React.FC<Props> = ({
               }
               className="w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm font-semibold text-amber-400 focus:border-emerald-500 focus:outline-none"
             >
-              <option value="AG_VWAP_PA">Prajwal VWAP &amp; Price Action</option>
+              <option value="AG_VWAP_PA">PJ VWAP &amp; Price Action</option>
               <option value="CANDLE_8_V2">8-Candle Reversal V2 (Confirmed)</option>
               <option value="OPTION_VWAP_V4">Option VWAP V4 (Pure VWAP + V11 Bias)</option>
             </select>

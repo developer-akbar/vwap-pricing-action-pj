@@ -1,4 +1,4 @@
-"""Diagnostic Phase Engine & Trader Prajwal Trade-Comparison Module.
+"""Diagnostic Phase Engine & Trader PJ Trade-Comparison Module.
 
 Preserves AG_CURRENT (strategy_engine.py) completely untouched as a reference version.
 Audits and isolates:
@@ -7,7 +7,7 @@ Audits and isolates:
 3. Next-bar open fill execution (never assuming signal candle close fill).
 4. Zero synthetic option prices: excludes missing option data with recorded reasons.
 5. Separate Futures-point performance vs. Actual Option-premium P&L.
-6. Manual Trader Prajwal trade-example comparison against generated signals.
+6. Manual Trader PJ trade-example comparison against generated signals.
 """
 
 from __future__ import annotations
@@ -344,11 +344,11 @@ def run_diagnostic_audit(
     }
 
 
-def compare_prajwal_trades(
+def compare_pj_trades(
     examples: list[dict[str, Any]],
     signals_df: pd.DataFrame,
 ) -> list[dict[str, Any]]:
-    """Compare manually supplied Trader Prajwal trade examples against generated signals.
+    """Compare manually supplied Trader PJ trade examples against generated signals.
 
     Each example dict may contain:
       date (YYYY-MM-DD), entry_time (HH:MM), side ('CE'|'PE'),
@@ -398,14 +398,14 @@ def compare_prajwal_trades(
         results.append({
             "date": d_str,
             "entry_time": t_str,
-            "prajwal_side": side,
+            "pj_side": side,
             "bot_signal_triggered": triggered,
             "match_status": "MATCHED" if triggered else "REJECTED",
             "rejection_reasons": rejection_reasons,
             "bar_close": round(float(r["close"]), 2),
             "bar_vwap": round(float(r["vwap"]), 2),
             "premarket_bias": str(r.get("premarket_bias", "")),
-            "prajwal_notes": ex.get("notes", ""),
+            "pj_notes": ex.get("notes", ""),
         })
 
     return results

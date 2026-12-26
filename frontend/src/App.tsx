@@ -161,7 +161,7 @@ export function App() {
               <Activity className="h-5 w-5" />
             </div>
             <div>
-              <div className="text-sm font-bold tracking-tight text-white">Prajwal Algo</div>
+              <div className="text-sm font-bold tracking-tight text-white">PJ Algo</div>
               <div className="text-[11px] font-medium text-amber-400">VWAP &amp; Price Action</div>
             </div>
           </div>
@@ -200,7 +200,7 @@ export function App() {
         <header className="flex flex-wrap items-center justify-between gap-4 border-b border-gray-800 bg-[#111827]/90 px-6 py-3">
           <div>
             <h1 className="text-base font-bold text-white">
-              Prajwal VWAP &amp; Price Action Algo Studio
+              PJ VWAP &amp; Price Action Algo Studio
             </h1>
             <p className="text-xs text-gray-400">
               Intraday Indian Index Options • Fyers API v3 • 1-Year Backtester

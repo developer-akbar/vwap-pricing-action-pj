@@ -1,4 +1,4 @@
-"""Core Strategy Engine for Prajwal VWAP & Price Action Algo Studio.
+"""Core Strategy Engine for PJ VWAP & Price Action Algo Studio.
 
 Implements 5-minute IST candle indicators, price action patterns, entry signals,
 risk management, trailing SL, mandatory 15:15 IST EOD square-off, and a
@@ -417,7 +417,7 @@ def run_backtest(
     spot_df: pd.DataFrame | None = None,
     progress_cb: Any = None,
 ) -> dict[str, Any]:
-    """Run the Prajwal VWAP & Price Action backtest on 5-minute IST candles.
+    """Run the PJ VWAP & Price Action backtest on 5-minute IST candles.
 
     Signals are detected on Nifty Futures VWAP/PA, while ATM strike is computed
     from aligned Spot prices and Entry, SL, 1:1.5 Target, and Exit are executed

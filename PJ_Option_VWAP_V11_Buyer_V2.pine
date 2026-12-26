@@ -1,5 +1,5 @@
 //@version=6
-indicator("Prajwal Option VWAP Buyer V2 (V11 + Bounce + BE Lock)", overlay=true, max_labels_count=400, max_lines_count=200, max_boxes_count=200)
+indicator("PJ Option VWAP Buyer V2 (V11 + Bounce + BE Lock)", overlay=true, max_labels_count=400, max_lines_count=200, max_boxes_count=200)
 
 // ============================================================================
 // V2 Upgrades over V1 (for NIFTY CE / PE Option Strike 5m charts):
@@ -216,7 +216,7 @@ if barstate.isconfirmed and posSide == 0 and inWindow and isAligned and (vwapCut
     label.new(bar_index, posSL - rng * 0.2, sideTag + " (" + setupType + ")\nEntry: " + str.tostring(posEntry, format.mintick) + "\nSL: " + str.tostring(posSL, format.mintick) + " | TP: " + str.tostring(posTarget, format.mintick), style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
 
 plotshape(buyTriggered, title="Option VWAP V2 BUY", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.small)
-alertcondition(buyTriggered, title="Option VWAP V2 BUY", message="Prajwal V2: Option VWAP BUY aligned with V11 Spot Bias!")
+alertcondition(buyTriggered, title="Option VWAP V2 BUY", message="PJ V2: Option VWAP BUY aligned with V11 Spot Bias!")
 
 // --- Status Panel (Top Right) ---
 var table panel = table.new(position.top_right, 2, 6, border_width=1)
