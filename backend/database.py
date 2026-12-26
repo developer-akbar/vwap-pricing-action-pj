@@ -117,6 +117,14 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 PRIMARY KEY (underlying, expiry_date)
             );
+
+            CREATE TABLE IF NOT EXISTS scanned_spot_days_cache (
+                underlying TEXT NOT NULL,
+                trade_date TEXT NOT NULL,
+                day_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (underlying, trade_date)
+            );
             """
         )
 
@@ -468,4 +476,33 @@ def save_cached_expired_contracts(
             ) VALUES (?, ?, ?, ?)
             """,
             (underlying, expiry_date, json.dumps(contracts), now_iso),
+        )
+
+
+def get_cached_scanned_days(underlying: str, start_date: str, end_date: str) -> dict[str, dict[str, Any]]:
+    """Return {trade_date: day_dict} for already-scanned Spot days in [start_date, end_date]."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT trade_date, day_json FROM scanned_spot_days_cache
+            WHERE underlying = ? AND trade_date >= ? AND trade_date <= ?
+            """,
+            (underlying, start_date, end_date),
+        ).fetchall()
+        return {str(r["trade_date"]): json.loads(r["day_json"]) for r in rows}
+
+
+def save_cached_scanned_days(underlying: str, days: list[dict[str, Any]]) -> None:
+    """Persist scanned Spot day summaries in SQLite so repeat 1-year scans are instant."""
+    if not days:
+        return
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO scanned_spot_days_cache (
+                underlying, trade_date, day_json, created_at
+            ) VALUES (?, ?, ?, ?)
+            """,
+            [(underlying, str(d["date"]), json.dumps(d), now_iso) for d in days],
         )

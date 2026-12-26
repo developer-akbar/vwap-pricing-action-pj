@@ -11,7 +11,9 @@ import {
 } from 'lightweight-charts';
 import {
   AlertTriangle,
+  Check,
   CheckSquare,
+  Copy,
   Download,
   History,
   Layers,
@@ -26,6 +28,33 @@ import type {
 } from '../types';
 
 type SideMode = 'V11_GUIDED' | 'BOTH' | 'PE_ONLY' | 'CE_ONLY';
+type PeriodPreset = '1D' | '1W' | '1M' | '3M' | '6M' | '1Y' | 'CUSTOM';
+
+function subtractDaysIso(baseIso: string, days: number): string {
+  const dt = new Date(`${baseIso}T00:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() - days);
+  return dt.toISOString().slice(0, 10);
+}
+
+const MONTH_ABBR = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+function formatTradingViewExpiry(
+  underlying: string,
+  expiryDateStr: string,
+  optionSymbol?: string
+): string {
+  const root = underlying.toUpperCase().includes('SENSEX') ? 'SENSEX' : 'NIFTY';
+  const parts = expiryDateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return expiryDateStr;
+  const [year, month, day] = parts;
+  const mmm = MONTH_ABBR[month - 1] ?? 'XXX';
+  const yy = String(year).slice(-2);
+  const dd = String(day).padStart(2, '0');
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const hasMonthTagInSym = optionSymbol ? optionSymbol.toUpperCase().includes(`${yy}${mmm}`) : false;
+  const isMonthly = hasMonthTagInSym || day + 7 > daysInMonth;
+  return isMonthly ? `${root}${yy}${mmm}` : `${root}${dd}${mmm}`;
+}
 
 function toIsoDate(d: Date): string {
   return d.toISOString().slice(0, 10);
@@ -57,6 +86,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
   const yesterdayStr = useMemo(() => toIsoDate(new Date(today.getTime() - 86400000)), [today]);
 
   const [underlying, setUnderlying] = useState<'NSE:NIFTY50-INDEX' | 'BSE:SENSEX-INDEX'>('NSE:NIFTY50-INDEX');
+  const [periodPreset, setPeriodPreset] = useState<PeriodPreset>('1M');
   const [rangeFrom, setRangeFrom] = useState<string>(() => toIsoDate(new Date(today.getTime() - 30 * 86400000)));
   const [rangeTo, setRangeTo] = useState<string>(() => toIsoDate(new Date(today.getTime() - 86400000)));
   const [resolution, setResolution] = useState<string>('5');
@@ -72,6 +102,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
   const [result, setResult] = useState<ExpiredBacktestResponse | null>(null);
 
   const [activeChartKey, setActiveChartKey] = useState<string>('');
+  const [copiedRowKey, setCopiedRowKey] = useState<string | null>(null);
   const [showRefEma, setShowRefEma] = useState<boolean>(false);
   const [chartWindow, setChartWindow] = useState<'FULL' | 'MORNING'>('FULL');
 
@@ -83,7 +114,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
   const [endMin, setEndMin] = useState<number>(0);
   const [maxTradesPerDay, setMaxTradesPerDay] = useState<number>(3);
   const [stopAfterFirstWin, setStopAfterFirstWin] = useState<boolean>(true);
-  const [requireSpotOrBreakout, setRequireSpotOrBreakout] = useState<boolean>(true);
+  const [requireSpotOrBreakout, setRequireSpotOrBreakout] = useState<boolean>(false);
   const [vwapBodyPct, setVwapBodyPct] = useState<number>(0.35);
   const [closeTopPct, setCloseTopPct] = useState<number>(0.35);
   const [allowWickCut, setAllowWickCut] = useState<boolean>(true);
@@ -110,14 +141,14 @@ export const ExpiredOptionsBacktester: React.FC = () => {
     setResult(null);
   };
 
-  const handleScanDays = async () => {
+  const runScanWithDates = async (fromDate: string, toDate: string) => {
     setScanning(true);
     setError(null);
     try {
       const res = await api.scanExpiredTradingDays({
         underlying,
-        range_from: rangeFrom,
-        range_to: rangeTo,
+        range_from: fromDate,
+        range_to: toDate,
         resolution,
       });
       setScannedDays(res.days);
@@ -130,6 +161,26 @@ export const ExpiredOptionsBacktester: React.FC = () => {
     } finally {
       setScanning(false);
     }
+  };
+
+  const handleScanDays = () => runScanWithDates(rangeFrom, rangeTo);
+
+  const handlePresetSelect = (preset: PeriodPreset) => {
+    setPeriodPreset(preset);
+    if (preset === 'CUSTOM') return;
+    const daysBackMap: Record<Exclude<PeriodPreset, 'CUSTOM'>, number> = {
+      '1D': 0,
+      '1W': 7,
+      '1M': 30,
+      '3M': 90,
+      '6M': 180,
+      '1Y': 365,
+    };
+    const nextTo = yesterdayStr;
+    const nextFrom = subtractDaysIso(yesterdayStr, daysBackMap[preset]);
+    setRangeFrom(nextFrom);
+    setRangeTo(nextTo);
+    void runScanWithDates(nextFrom, nextTo);
   };
 
   const selectedDayObjects = useMemo(
@@ -150,11 +201,11 @@ export const ExpiredOptionsBacktester: React.FC = () => {
         sideMode === 'PE_ONLY' ||
         (sideMode === 'V11_GUIDED' && (d.spot_bias === 'PUT' || d.spot_bias === 'NEUTRAL'));
 
-      if (wantCe && d.ce_symbol) {
+      if (wantCe) {
         totalTargets += 1;
         if (!d.ce_cached && !d.is_active) uncachedCalls += 1;
       }
-      if (wantPe && d.pe_symbol) {
+      if (wantPe) {
         totalTargets += 1;
         if (!d.pe_cached && !d.is_active) uncachedCalls += 1;
       }
@@ -374,19 +425,59 @@ export const ExpiredOptionsBacktester: React.FC = () => {
     );
   };
 
+  const handleDownloadScannedDaysCsv = () => {
+    if (scannedDays.length === 0) return;
+    const headers = [
+      'date',
+      'expiry_date',
+      'tv_expiry',
+      'spot_open',
+      'atm_strike',
+      'spot_bias',
+      'tv_symbol',
+      'fyers_symbol',
+      'cache_status',
+    ];
+    const rows = scannedDays.map((d) => {
+      const fyersSym =
+        d.spot_bias === 'CALL'
+          ? d.ce_symbol ?? ''
+          : d.spot_bias === 'PUT'
+          ? d.pe_symbol ?? ''
+          : [d.ce_symbol, d.pe_symbol].filter(Boolean).join(' | ');
+      const tvExp = formatTradingViewExpiry(underlying, d.expiry_date, fyersSym || undefined);
+      const tvSym =
+        d.spot_bias === 'CALL'
+          ? `${tvExp}${d.atm_strike}CE`
+          : d.spot_bias === 'PUT'
+          ? `${tvExp}${d.atm_strike}PE`
+          : `${tvExp}${d.atm_strike}CE | ${tvExp}${d.atm_strike}PE`;
+      const status = isDayZeroQuota(d) ? (d.is_active ? 'Active (0 Quota)' : 'Cached') : 'Needs API';
+      return [d.date, d.expiry_date, tvExp, d.spot_open, d.atm_strike, d.spot_bias, tvSym, fyersSym, status];
+    });
+    downloadCsv(`scanned_trading_days_${underlying.replace(':', '_')}_${rangeFrom}_${rangeTo}.csv`, headers, rows);
+  };
+
   const handleDownloadTradesCsv = () => {
     if (!result) return;
+    const s = result.summary;
     const headers = [
-      'expiry_date', 'option_symbol', 'strike', 'option_type', 'setup',
-      'entry_time', 'entry_price', 'sl_price', 'target_price',
-      'exit_time', 'exit_price', 'exit_reason', 'points', 'lot_size', 'pnl',
+      'date', 'expiry_date', 'tv_expiry', 'tv_symbol', 'fyers_symbol', 'side', 'setup',
+      'entry_time', 'entry_price', 'exit_time', 'exit_price', 'exit_reason', 'points', 'pnl_inr',
     ];
-    const rows = result.trades.map((t) => [
-      t.expiry_date, t.option_symbol, t.strike, t.option_type, t.setup,
-      t.entry_time, t.entry_price, t.sl_price, t.target_price,
-      t.exit_time, t.exit_price, t.exit_reason, t.points, t.lot_size, t.pnl,
-    ]);
-    downloadCsv(`expired_options_v4_trades_${underlying.replace(':', '_')}.csv`, headers, rows);
+    const summaryRows: (string | number)[][] = [
+      ['SUMMARY', `${s.total_trades} Trades`, `${s.winning_trades}W / ${s.losing_trades}L`, `WR ${s.win_rate}%`, `PF ${s.profit_factor}`, `Net Pts ${s.net_points}`, `Net PnL ${s.net_pnl}`, `MaxDD ${s.max_drawdown}`, '', '', '', '', '', ''],
+      [],
+    ];
+    const tradeRows = result.trades.map((t) => {
+      const tvExp = formatTradingViewExpiry(underlying, t.expiry_date, t.option_symbol);
+      const tvSym = `${tvExp}${t.strike ?? ''}${t.option_type}`;
+      return [
+        t.date, t.expiry_date, tvExp, tvSym, t.option_symbol, t.option_type, t.setup,
+        t.entry_time, t.entry_price, t.exit_time, t.exit_price, t.exit_reason, t.points, t.pnl,
+      ];
+    });
+    downloadCsv(`expired_options_full_trade_log_${underlying.replace(':', '_')}.csv`, headers, [...summaryRows, ...tradeRows]);
   };
 
   const isDayZeroQuota = (d: ScannedTradingDay): boolean => {
@@ -398,8 +489,8 @@ export const ExpiredOptionsBacktester: React.FC = () => {
       sideMode === 'BOTH' ||
       sideMode === 'PE_ONLY' ||
       (sideMode === 'V11_GUIDED' && (d.spot_bias === 'PUT' || d.spot_bias === 'NEUTRAL'));
-    const ceReady = !wantCe || !d.ce_symbol || d.ce_cached || !!d.is_active;
-    const peReady = !wantPe || !d.pe_symbol || d.pe_cached || !!d.is_active;
+    const ceReady = !wantCe || d.ce_cached || !!d.is_active;
+    const peReady = !wantPe || d.pe_cached || !!d.is_active;
     return ceReady && peReady;
   };
 
@@ -481,24 +572,47 @@ export const ExpiredOptionsBacktester: React.FC = () => {
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-[11px] text-gray-400">From Date</label>
-            <input
-              type="date"
-              value={rangeFrom}
-              onChange={(e) => setRangeFrom(e.target.value)}
-              className="rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-xs text-gray-100"
-            />
+            <label className="mb-1 block text-[11px] text-gray-400">Quick Period (NSE Style)</label>
+            <div className="flex flex-wrap gap-1 rounded-lg border border-gray-700 bg-[#0B0F19] p-1">
+              {(['1D', '1W', '1M', '3M', '6M', '1Y', 'CUSTOM'] as const).map((preset) => (
+                <button
+                  key={preset}
+                  onClick={() => handlePresetSelect(preset)}
+                  disabled={scanning}
+                  className={`rounded px-2.5 py-1 text-xs font-semibold transition ${
+                    periodPreset === preset
+                      ? 'bg-amber-500 text-gray-950'
+                      : 'text-gray-300 hover:bg-gray-800'
+                  }`}
+                >
+                  {preset === 'CUSTOM' ? 'Custom' : preset}
+                </button>
+              ))}
+            </div>
           </div>
-          <div>
-            <label className="mb-1 block text-[11px] text-gray-400">To Date (Max Yesterday)</label>
-            <input
-              type="date"
-              max={yesterdayStr}
-              value={rangeTo}
-              onChange={(e) => setRangeTo(e.target.value > yesterdayStr ? yesterdayStr : e.target.value)}
-              className="rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-xs text-gray-100"
-            />
-          </div>
+          {periodPreset === 'CUSTOM' && (
+            <>
+              <div>
+                <label className="mb-1 block text-[11px] text-gray-400">From Date</label>
+                <input
+                  type="date"
+                  value={rangeFrom}
+                  onChange={(e) => setRangeFrom(e.target.value)}
+                  className="rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-xs text-gray-100"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-gray-400">To Date (Max Yesterday)</label>
+                <input
+                  type="date"
+                  max={yesterdayStr}
+                  value={rangeTo}
+                  onChange={(e) => setRangeTo(e.target.value > yesterdayStr ? yesterdayStr : e.target.value)}
+                  className="rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-xs text-gray-100"
+                />
+              </div>
+            </>
+          )}
           <div>
             <label className="mb-1 block text-[11px] text-gray-400">Resolution</label>
             <select
@@ -519,9 +633,11 @@ export const ExpiredOptionsBacktester: React.FC = () => {
             className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-gray-950 hover:bg-amber-400 disabled:opacity-50"
           >
             <Radar className="h-4 w-4" />
-            {scanning ? 'Scanning Spot & Expiries...' : '1. Scan Trading Days (Spot Open, ATM & V11 Bias)'}
+            {scanning ? 'Scanning Spot & Expiries...' : '1. Scan Trading Days'}
           </button>
-          <span className="text-[11px] text-emerald-400">Uses 0 Expired API Quota</span>
+          <span className="text-[11px] text-emerald-400">
+            {rangeFrom} → {rangeTo} • 0 Expired Quota
+          </span>
         </div>
 
         {/* Daily ATM & V11 Bias Table */}
@@ -554,9 +670,17 @@ export const ExpiredOptionsBacktester: React.FC = () => {
                   Clear Selection
                 </button>
               </div>
-              <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300">
-                Total Cached Days: {cachedDaysCount} / {scannedDays.length}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300">
+                  Total Cached Days: {cachedDaysCount} / {scannedDays.length}
+                </span>
+                <button
+                  onClick={handleDownloadScannedDaysCsv}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-gray-700 bg-gray-800/80 px-2.5 py-1 text-[11px] font-semibold text-gray-200 hover:border-amber-500/50"
+                >
+                  <Download className="h-3 w-3 text-amber-400" /> Export Scanned Days CSV
+                </button>
+              </div>
             </div>
 
             <div className="max-h-64 overflow-y-auto rounded-lg border border-gray-800 bg-[#0B0F19]">
@@ -627,13 +751,11 @@ export const ExpiredOptionsBacktester: React.FC = () => {
                                 : 'text-amber-400'
                             }`}
                         >
-                          {d.ce_symbol
-                            ? d.ce_cached
-                              ? 'Cached'
-                              : d.is_active
-                                ? 'Active (0 Quota)'
-                                : 'Needs API'
-                            : 'N/A'}
+                          {d.ce_cached
+                            ? 'Cached'
+                            : d.is_active
+                              ? 'Active (0 Quota)'
+                              : 'Needs API'}
                         </span>
                       </td>
                       <td className="px-3 py-1.5">
@@ -645,13 +767,11 @@ export const ExpiredOptionsBacktester: React.FC = () => {
                                 : 'text-amber-400'
                             }`}
                         >
-                          {d.pe_symbol
-                            ? d.pe_cached
-                              ? 'Cached'
-                              : d.is_active
-                                ? 'Active (0 Quota)'
-                                : 'Needs API'
-                            : 'N/A'}
+                          {d.pe_cached
+                            ? 'Cached'
+                            : d.is_active
+                              ? 'Active (0 Quota)'
+                              : 'Needs API'}
                         </span>
                       </td>
                     </tr>
@@ -968,7 +1088,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
                   disabled={result.trades.length === 0}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-1.5 text-xs font-semibold text-gray-200 hover:border-emerald-500/50"
                 >
-                  <Download className="h-3.5 w-3.5 text-emerald-400" /> Trade Log CSV
+                  <Download className="h-3.5 w-3.5 text-emerald-400" /> Export Full Backtest Trade Log CSV
                 </button>
               </div>
             </div>
@@ -1006,11 +1126,40 @@ export const ExpiredOptionsBacktester: React.FC = () => {
                       </td>
                     </tr>
                   ) : (
-                    result.trades.map((t, idx) => (
-                      <tr key={`${t.option_symbol}-${t.entry_ts}-${idx}`} className="hover:bg-gray-800/40">
-                        <td className="py-2 pr-3 text-gray-300">{t.expiry_date}</td>
+                    result.trades.map((t, idx) => {
+                      const rowKey = `${t.option_symbol}-${t.entry_ts}-${idx}`;
+                      const tvExpiry = formatTradingViewExpiry(underlying, t.expiry_date, t.option_symbol);
+                      const tvContract = `${tvExpiry}${t.strike ?? ''}${t.option_type}`;
+                      const isCopied = copiedRowKey === rowKey;
+                      return (
+                      <tr key={rowKey} className="hover:bg-gray-800/40">
+                        <td className="py-2 pr-3 font-mono text-gray-300" title={t.expiry_date}>
+                          <span className="rounded bg-gray-800/80 px-1.5 py-0.5 text-[11px] font-semibold text-gray-200">
+                            {tvExpiry}
+                          </span>
+                        </td>
                         <td className="py-2 pr-3 font-mono text-amber-300">
-                          {t.strike ?? '-'} {t.option_type}
+                          <div className="inline-flex items-center gap-1.5">
+                            <span>{t.strike ?? '-'} {t.option_type}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard.writeText(tvContract);
+                                setCopiedRowKey(rowKey);
+                                setTimeout(() => {
+                                  setCopiedRowKey((prev) => (prev === rowKey ? null : prev));
+                                }, 1500);
+                              }}
+                              title={isCopied ? 'Copied!' : `Copy ${tvContract}`}
+                              className={`rounded p-1 transition ${
+                                isCopied
+                                  ? 'bg-emerald-500/20 text-emerald-400'
+                                  : 'text-gray-400 hover:bg-gray-800 hover:text-amber-300'
+                              }`}
+                            >
+                              {isCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                            </button>
+                          </div>
                         </td>
                         <td className="py-2 pr-3 text-gray-300">{t.setup}</td>
                         <td className="py-2 pr-3 text-gray-300">{t.entry_time}</td>
@@ -1028,7 +1177,8 @@ export const ExpiredOptionsBacktester: React.FC = () => {
                           {t.pnl >= 0 ? '+' : ''}₹{t.pnl.toLocaleString('en-IN')}
                         </td>
                       </tr>
-                    ))
+                      );
+                    })
                   )}
                 </tbody>
               </table>
