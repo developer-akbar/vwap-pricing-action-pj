@@ -21,11 +21,13 @@ import numpy as np
 import pandas as pd
 
 from database import (
+    get_cached_expired_contracts,
     get_cached_expired_daily,
     get_cached_expired_fno,
     get_fyers_daily_usage,
     increment_fyers_daily_usage,
     list_cached_expired_daily_keys,
+    save_cached_expired_contracts,
     save_cached_expired_daily,
     save_cached_expired_fno,
 )
@@ -157,38 +159,43 @@ def fetch_expired_contracts_v3(
     expiry_date: str,
     option_type: str = "ALL",
 ) -> dict[str, Any]:
-    """Fetch expired option contracts for an expiry via fyers.history_underlying_symbols()."""
+    """Fetch expired option contracts for an expiry via SQLite cache or fyers.history_underlying_symbols()."""
     cache_key = (symbol, expiry_date)
     if cache_key in _CONTRACTS_CACHE:
         parsed_all = _CONTRACTS_CACHE[cache_key]
     else:
-        fyers = get_fyers_client_if_connected()
-        if fyers is None:
-            raise ValueError("Fyers API is not connected. Please connect your Fyers token in Fyers & Manual first.")
+        db_cached = get_cached_expired_contracts(symbol, expiry_date)
+        if db_cached is not None:
+            parsed_all = db_cached
+            _CONTRACTS_CACHE[cache_key] = parsed_all
+        else:
+            fyers = get_fyers_client_if_connected()
+            if fyers is None:
+                raise ValueError("Fyers API is not connected. Please connect your Fyers token in Fyers & Manual first.")
 
-        resp = fyers.history_underlying_symbols(
-            {
-                "symbol": symbol,
-                "expiry_date": expiry_date,
-            }
-        )
-        if not isinstance(resp, dict) or resp.get("s") != "ok":
-            msg = resp.get("message") if isinstance(resp, dict) else str(resp)
-            raise ValueError(f"Fyers history_underlying_symbols failed: {msg}")
+            resp = fyers.history_underlying_symbols(
+                {
+                    "symbol": symbol,
+                    "expiry_date": expiry_date,
+                }
+            )
+            if not isinstance(resp, dict) or resp.get("s") != "ok":
+                raise ValueError(f"Fyers history_underlying_symbols failed: {resp}")
 
-        data = resp.get("data") or {}
-        contracts_obj = data.get("contracts") if isinstance(data, dict) else {}
-        raw_opts = contracts_obj.get("options") if isinstance(contracts_obj, dict) else []
-        if not raw_opts and isinstance(data, dict):
-            raw_opts = data.get("options") or data.get("symbols") or []
+            data = resp.get("data") or {}
+            contracts_obj = data.get("contracts") if isinstance(data, dict) else {}
+            raw_opts = contracts_obj.get("options") if isinstance(contracts_obj, dict) else []
+            if not raw_opts and isinstance(data, dict):
+                raw_opts = data.get("options") or data.get("symbols") or []
 
-        parsed_all = []
-        for item in raw_opts or []:
-            c = _parse_contract_item(item)
-            if c:
-                parsed_all.append(c)
-        parsed_all.sort(key=lambda x: ((x["strike"] or 0.0), x["option_type"], x["symbol"]))
-        _CONTRACTS_CACHE[cache_key] = parsed_all
+            parsed_all = []
+            for item in raw_opts or []:
+                c = _parse_contract_item(item)
+                if c:
+                    parsed_all.append(c)
+            parsed_all.sort(key=lambda x: ((x["strike"] or 0.0), x["option_type"], x["symbol"]))
+            _CONTRACTS_CACHE[cache_key] = parsed_all
+            save_cached_expired_contracts(symbol, expiry_date, parsed_all)
 
     parsed = [
         c for c in parsed_all
@@ -467,7 +474,7 @@ def backtest_single_expired_contract(
         return [], []
 
     start_h = int(params.get("start_hour", 9))
-    start_m = int(params.get("start_min", 15))
+    start_m = int(params.get("start_min", 20))
     end_h = int(params.get("end_hour", 12))
     end_m = int(params.get("end_min", 0))
     start_t = dt_time(start_h, start_m)
@@ -478,10 +485,15 @@ def backtest_single_expired_contract(
     stop_after_first_win = bool(params.get("stop_after_first_win", True))
     if stop_after_first_win:
         max_trades_day = min(max_trades_day, 2)
-    rr_ratio = float(params.get("rr_ratio", 1.5))
-    use_breakeven = bool(params.get("use_breakeven", True))
+    rr_ratio = float(params.get("rr_ratio", 2.0))
+    if "be_trigger_r" in params:
+        be_trigger_r = float(params["be_trigger_r"])
+    elif "use_breakeven" in params and not bool(params["use_breakeven"]):
+        be_trigger_r = 0.0
+    else:
+        be_trigger_r = 1.5
     min_sl_pts = float(params.get("min_sl_pts", 6.0))
-    max_sl_pts = float(params.get("max_sl_pts", 25.0))
+    max_sl_pts = float(params.get("max_sl_pts", 21.0))
     sl_buffer = float(params.get("sl_buffer", 1.0))
     lot_size = int(params.get("lot_size", 65))
     spot_bias_mode = str(params.get("spot_bias_mode", "Morning Free + V11 HTF"))
@@ -522,7 +534,11 @@ def backtest_single_expired_contract(
                 elif t_val >= eod_t or i == len(day_df) - 1:
                     exit_price = cl
                     exit_reason = "EOD 15:15"
-                elif use_breakeven and not open_pos["be_locked"] and hi >= open_pos["entry_price"] + open_pos["risk"]:
+                elif (
+                    be_trigger_r > 0
+                    and not open_pos["be_locked"]
+                    and hi >= open_pos["entry_price"] + be_trigger_r * open_pos["risk"]
+                ):
                     open_pos["be_locked"] = True
                     open_pos["sl_price"] = round(open_pos["entry_price"] + 1.0, 2)
 
@@ -853,7 +869,7 @@ def fetch_expired_daily_candles_cached(
         return [], False, True
     if status != "ok":
         raise ValueError(
-            f"Fyers fno_historical_data failed for {option_symbol} ({trade_date}): {resp.get('message', resp)}"
+            f"Fyers fno_historical_data failed for {option_symbol} ({trade_date}): {resp}"
         )
 
     records = _candles_to_records(resp.get("candles") or [])
@@ -863,10 +879,15 @@ def fetch_expired_daily_candles_cached(
 
 
 def _match_strike_symbol(contracts: list[dict[str, Any]], strike: int, opt_type: str) -> str | None:
-    for c in contracts:
-        if c["option_type"] == opt_type and c["strike"] is not None and int(round(c["strike"])) == strike:
+    matching = [c for c in contracts if c["option_type"] == opt_type and c["strike"] is not None]
+    if not matching:
+        return None
+    for c in matching:
+        if int(round(c["strike"])) == strike:
             return c["symbol"]
-    return None
+    # Snap to nearest available strike if exact ATM strike is missing
+    nearest = min(matching, key=lambda c: abs(float(c["strike"]) - strike))
+    return nearest["symbol"]
 
 
 def scan_trading_days_v3(
@@ -1013,9 +1034,13 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
     if max_uncached_calls is not None:
         max_uncached_calls = int(max_uncached_calls)
     params = dict(payload.get("params") or {})
-    # Enforce 12:00 PM default new-entry cutoff and Morning Free + V11 HTF if not overridden
+    # Enforce updated defaults if not overridden
+    params.setdefault("start_min", 20)
     params.setdefault("end_hour", 12)
     params.setdefault("end_min", 0)
+    params.setdefault("rr_ratio", 2.0)
+    params.setdefault("max_sl_pts", 21.0)
+    params.setdefault("be_trigger_r", 1.5)
     params.setdefault("spot_bias_mode", "Morning Free + V11 HTF")
 
     if not days:

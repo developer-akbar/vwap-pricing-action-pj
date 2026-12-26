@@ -109,6 +109,14 @@ def init_db() -> None:
                 usage_date TEXT PRIMARY KEY,
                 request_count INTEGER NOT NULL DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS expired_contracts_cache (
+                underlying TEXT NOT NULL,
+                expiry_date TEXT NOT NULL,
+                contracts_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (underlying, expiry_date)
+            );
             """
         )
 
@@ -433,3 +441,31 @@ def list_cached_expired_daily_keys(resolution: str) -> set[tuple[str, str]]:
             (resolution,),
         ).fetchall()
         return {(str(r["option_symbol"]), str(r["trade_date"])) for r in rows}
+
+
+def get_cached_expired_contracts(underlying: str, expiry_date: str) -> list[dict[str, Any]] | None:
+    """Return cached expired contracts list for (underlying, expiry_date), or None."""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT contracts_json FROM expired_contracts_cache WHERE underlying = ? AND expiry_date = ?",
+            (underlying, expiry_date),
+        ).fetchone()
+        return json.loads(row["contracts_json"]) if row else None
+
+
+def save_cached_expired_contracts(
+    underlying: str, expiry_date: str, contracts: list[dict[str, Any]]
+) -> None:
+    """Persist expired contracts list for (underlying, expiry_date) in SQLite."""
+    if not contracts:
+        return
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO expired_contracts_cache (
+                underlying, expiry_date, contracts_json, created_at
+            ) VALUES (?, ?, ?, ?)
+            """,
+            (underlying, expiry_date, json.dumps(contracts), now_iso),
+        )

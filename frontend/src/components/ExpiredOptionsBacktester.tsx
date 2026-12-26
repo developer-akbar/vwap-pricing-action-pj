@@ -78,7 +78,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
   // Pine Script V4 Parameters (with 12:00 PM new-entry cutoff & Spot V11 Bias default)
   const [spotBiasMode, setSpotBiasMode] = useState<'OFF (Option Chart Only)' | 'Morning Free + V11 HTF' | 'Strict V11 Spot Bias'>('Morning Free + V11 HTF');
   const [startHour, setStartHour] = useState<number>(9);
-  const [startMin, setStartMin] = useState<number>(15);
+  const [startMin, setStartMin] = useState<number>(20);
   const [endHour, setEndHour] = useState<number>(12);
   const [endMin, setEndMin] = useState<number>(0);
   const [maxTradesPerDay, setMaxTradesPerDay] = useState<number>(3);
@@ -89,16 +89,16 @@ export const ExpiredOptionsBacktester: React.FC = () => {
   const [allowVwapBounce, setAllowVwapBounce] = useState<boolean>(false);
   const [maxExtendAtr, setMaxExtendAtr] = useState<number>(2.8);
   const [rsiMaxBuy, setRsiMaxBuy] = useState<number>(75);
-  const [rrRatio, setRrRatio] = useState<number>(1.5);
+  const [rrRatio, setRrRatio] = useState<number>(2.0);
   const [minSlPts, setMinSlPts] = useState<number>(6);
-  const [maxSlPts, setMaxSlPts] = useState<number>(25);
-  const [useBreakeven, setUseBreakeven] = useState<boolean>(true);
+  const [maxSlPts, setMaxSlPts] = useState<number>(21);
+  const [beTriggerR, setBeTriggerR] = useState<number>(1.2);
   const [lotSize, setLotSize] = useState<number>(65);
 
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    api.getExpiredQuota().then(setQuota).catch(() => {});
+    api.getExpiredQuota().then(setQuota).catch(() => { });
   }, []);
 
   const handleUnderlyingChange = (sym: 'NSE:NIFTY50-INDEX' | 'BSE:SENSEX-INDEX') => {
@@ -192,7 +192,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
           rr_ratio: rrRatio,
           min_sl_pts: minSlPts,
           max_sl_pts: maxSlPts,
-          use_breakeven: useBreakeven,
+          be_trigger_r: beTriggerR,
           lot_size: lotSize,
         },
       });
@@ -255,11 +255,11 @@ export const ExpiredOptionsBacktester: React.FC = () => {
         tickMarkFormatter: (t: Time) =>
           typeof t === 'number'
             ? new Date(t * 1000).toLocaleTimeString('en-IN', {
-                timeZone: 'Asia/Kolkata',
-                hour: '2-digit',
-                minute: '2-digit',
-                hour12: false,
-              })
+              timeZone: 'Asia/Kolkata',
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false,
+            })
             : String(t),
       },
       rightPriceScale: { borderColor: '#374151' },
@@ -267,13 +267,13 @@ export const ExpiredOptionsBacktester: React.FC = () => {
         timeFormatter: (t: Time) =>
           typeof t === 'number'
             ? new Date(t * 1000).toLocaleString('en-IN', {
-                timeZone: 'Asia/Kolkata',
-                month: 'short',
-                day: '2-digit',
-                hour: '2-digit',
-                minute: '2-digit',
-                hour12: false,
-              })
+              timeZone: 'Asia/Kolkata',
+              month: 'short',
+              day: '2-digit',
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false,
+            })
             : String(t),
       },
     });
@@ -294,10 +294,10 @@ export const ExpiredOptionsBacktester: React.FC = () => {
 
     const emaSeries = showRefEma
       ? chart.addSeries(LineSeries, {
-          color: '#22D3EE',
-          lineWidth: 1,
-          title: 'Ref EMA 9',
-        })
+        color: '#22D3EE',
+        lineWidth: 1,
+        title: 'Ref EMA 9',
+      })
       : null;
 
     candleSeries.setData(
@@ -450,11 +450,10 @@ export const ExpiredOptionsBacktester: React.FC = () => {
 
         {quota && (
           <div
-            className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium ${
-              quota.warning
+            className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium ${quota.warning
                 ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
                 : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-            }`}
+              }`}
           >
             {quota.warning && <AlertTriangle className="h-4 w-4" />}
             <span>
@@ -559,107 +558,104 @@ export const ExpiredOptionsBacktester: React.FC = () => {
             </div>
 
             <div className="max-h-64 overflow-y-auto rounded-lg border border-gray-800 bg-[#0B0F19]">
-            <table className="w-full text-left text-xs">
-              <thead className="sticky top-0 border-b border-gray-800 bg-[#111827] text-[11px] uppercase text-gray-400">
-                <tr>
-                  <th className="px-3 py-2">
-                    <input
-                      type="checkbox"
-                      checked={allSelected}
-                      onChange={(e) => {
-                        const val = e.target.checked;
-                        const next: Record<string, boolean> = {};
-                        for (const d of scannedDays) next[d.date] = val;
-                        setSelectedDates(next);
-                      }}
-                      className="accent-emerald-500"
-                    />
-                  </th>
-                  <th className="px-3 py-2">Date</th>
-                  <th className="px-3 py-2">Active Expiry</th>
-                  <th className="px-3 py-2 text-right">Spot 9:15 Open</th>
-                  <th className="px-3 py-2 text-right">ATM Strike</th>
-                  <th className="px-3 py-2">Spot V11 Bias (09:15–12:00)</th>
-                  <th className="px-3 py-2">CE Cache</th>
-                  <th className="px-3 py-2">PE Cache</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-800/60">
-                {scannedDays.map((d) => (
-                  <tr key={d.date} className="hover:bg-gray-800/40">
-                    <td className="px-3 py-1.5">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 border-b border-gray-800 bg-[#111827] text-[11px] uppercase text-gray-400">
+                  <tr>
+                    <th className="px-3 py-2">
                       <input
                         type="checkbox"
-                        checked={!!selectedDates[d.date]}
-                        onChange={(e) =>
-                          setSelectedDates((prev) => ({ ...prev, [d.date]: e.target.checked }))
-                        }
+                        checked={allSelected}
+                        onChange={(e) => {
+                          const val = e.target.checked;
+                          const next: Record<string, boolean> = {};
+                          for (const d of scannedDays) next[d.date] = val;
+                          setSelectedDates(next);
+                        }}
                         className="accent-emerald-500"
                       />
-                    </td>
-                    <td className="px-3 py-1.5 font-mono text-gray-200">{d.date}</td>
-                    <td className="px-3 py-1.5 font-mono text-gray-400">{d.expiry_date}</td>
-                    <td className="px-3 py-1.5 text-right font-mono text-gray-200">
-                      {d.spot_open.toFixed(2)}
-                    </td>
-                    <td className="px-3 py-1.5 text-right font-mono font-bold text-amber-300">
-                      {d.atm_strike}
-                    </td>
-                    <td className="px-3 py-1.5">
-                      <span
-                        className={`inline-block rounded px-2 py-0.5 text-[10px] font-bold ${
-                          d.spot_bias === 'CALL'
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : d.spot_bias === 'PUT'
-                            ? 'bg-rose-500/20 text-rose-300'
-                            : 'bg-gray-700/60 text-gray-300'
-                        }`}
-                      >
-                        {d.spot_bias === 'NEUTRAL' ? 'BOTH / NEUTRAL' : d.spot_bias}
-                      </span>
-                    </td>
-                    <td className="px-3 py-1.5">
-                      <span
-                        className={`text-[11px] font-medium ${
-                          d.ce_cached
-                            ? 'text-emerald-400'
-                            : d.is_active
-                            ? 'text-cyan-400'
-                            : 'text-amber-400'
-                        }`}
-                      >
-                        {d.ce_symbol
-                          ? d.ce_cached
-                            ? 'Cached'
-                            : d.is_active
-                            ? 'Active (0 Quota)'
-                            : 'Needs API'
-                          : 'N/A'}
-                      </span>
-                    </td>
-                    <td className="px-3 py-1.5">
-                      <span
-                        className={`text-[11px] font-medium ${
-                          d.pe_cached
-                            ? 'text-emerald-400'
-                            : d.is_active
-                            ? 'text-cyan-400'
-                            : 'text-amber-400'
-                        }`}
-                      >
-                        {d.pe_symbol
-                          ? d.pe_cached
-                            ? 'Cached'
-                            : d.is_active
-                            ? 'Active (0 Quota)'
-                            : 'Needs API'
-                          : 'N/A'}
-                      </span>
-                    </td>
+                    </th>
+                    <th className="px-3 py-2">Date</th>
+                    <th className="px-3 py-2">Active Expiry</th>
+                    <th className="px-3 py-2 text-right">Spot 9:15 Open</th>
+                    <th className="px-3 py-2 text-right">ATM Strike</th>
+                    <th className="px-3 py-2">Spot V11 Bias (09:15–12:00)</th>
+                    <th className="px-3 py-2">CE Cache</th>
+                    <th className="px-3 py-2">PE Cache</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-gray-800/60">
+                  {scannedDays.map((d) => (
+                    <tr key={d.date} className="hover:bg-gray-800/40">
+                      <td className="px-3 py-1.5">
+                        <input
+                          type="checkbox"
+                          checked={!!selectedDates[d.date]}
+                          onChange={(e) =>
+                            setSelectedDates((prev) => ({ ...prev, [d.date]: e.target.checked }))
+                          }
+                          className="accent-emerald-500"
+                        />
+                      </td>
+                      <td className="px-3 py-1.5 font-mono text-gray-200">{d.date}</td>
+                      <td className="px-3 py-1.5 font-mono text-gray-400">{d.expiry_date}</td>
+                      <td className="px-3 py-1.5 text-right font-mono text-gray-200">
+                        {d.spot_open.toFixed(2)}
+                      </td>
+                      <td className="px-3 py-1.5 text-right font-mono font-bold text-amber-300">
+                        {d.atm_strike}
+                      </td>
+                      <td className="px-3 py-1.5">
+                        <span
+                          className={`inline-block rounded px-2 py-0.5 text-[10px] font-bold ${d.spot_bias === 'CALL'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : d.spot_bias === 'PUT'
+                                ? 'bg-rose-500/20 text-rose-300'
+                                : 'bg-gray-700/60 text-gray-300'
+                            }`}
+                        >
+                          {d.spot_bias === 'NEUTRAL' ? 'BOTH / NEUTRAL' : d.spot_bias}
+                        </span>
+                      </td>
+                      <td className="px-3 py-1.5">
+                        <span
+                          className={`text-[11px] font-medium ${d.ce_cached
+                              ? 'text-emerald-400'
+                              : d.is_active
+                                ? 'text-cyan-400'
+                                : 'text-amber-400'
+                            }`}
+                        >
+                          {d.ce_symbol
+                            ? d.ce_cached
+                              ? 'Cached'
+                              : d.is_active
+                                ? 'Active (0 Quota)'
+                                : 'Needs API'
+                            : 'N/A'}
+                        </span>
+                      </td>
+                      <td className="px-3 py-1.5">
+                        <span
+                          className={`text-[11px] font-medium ${d.pe_cached
+                              ? 'text-emerald-400'
+                              : d.is_active
+                                ? 'text-cyan-400'
+                                : 'text-amber-400'
+                            }`}
+                        >
+                          {d.pe_symbol
+                            ? d.pe_cached
+                              ? 'Cached'
+                              : d.is_active
+                                ? 'Active (0 Quota)'
+                                : 'Needs API'
+                            : 'N/A'}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
         )}
@@ -795,8 +791,17 @@ export const ExpiredOptionsBacktester: React.FC = () => {
               VWAP Bounce
             </label>
             <label className="flex items-center gap-1.5">
-              <input type="checkbox" checked={useBreakeven} onChange={(e) => setUseBreakeven(e.target.checked)} className="accent-emerald-500" />
-              +1R BE Lock
+              <span className="text-[11px] text-gray-400">BE Trigger R:</span>
+              <select
+                value={beTriggerR}
+                onChange={(e) => setBeTriggerR(Number(e.target.value))}
+                className="rounded border border-gray-700 bg-[#0B0F19] px-2 py-1 text-xs text-emerald-300"
+              >
+                <option value={0}>OFF (0)</option>
+                <option value={1.0}>+1.0R</option>
+                <option value={1.2}>+1.2R</option>
+                <option value={1.5}>+1.5R</option>
+              </select>
             </label>
             <label className="flex items-center gap-1.5 text-amber-300 font-medium">
               <input type="checkbox" checked={stopAfterFirstWin} onChange={(e) => setStopAfterFirstWin(e.target.checked)} className="accent-amber-500" />
@@ -884,9 +889,8 @@ export const ExpiredOptionsBacktester: React.FC = () => {
                   </div>
                   <div className="text-right">
                     <div
-                      className={`text-sm font-bold font-mono ${
-                        sb.net_points >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                      }`}
+                      className={`text-sm font-bold font-mono ${sb.net_points >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
                     >
                       {sb.net_points >= 0 ? '+' : ''}
                       {sb.net_points} pts
