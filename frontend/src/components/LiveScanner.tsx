@@ -309,7 +309,7 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
                   </span>
                 </div>
 
-                <div className="mt-3 grid grid-cols-3 gap-2.5 text-xs">
+                <div className="mt-3 grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-3">
                   <div className="rounded-lg bg-[#0B0F19] p-2.5">
                     <div className="text-[11px] text-gray-400">Futures LTP / VWAP</div>
                     <div className="mt-0.5 font-mono font-semibold text-gray-100">
@@ -415,7 +415,7 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
                   </span>
                 </div>
 
-                <div className="mt-3 grid grid-cols-3 gap-2 text-[11px]">
+                <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-3">
                   {[
                     ['Futures VWAP Side', v5.checks.futures_vwap_side],
                     ['Opt VWAP Cut/Wick', v5.checks.option_vwap_cut],
@@ -440,7 +440,7 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
                   const hasActiveLevels = v5.option_side !== 'SKIP' && v5.morning_bias !== 'NEUTRAL' && v5.entry_price > 0;
                   return (
                     <>
-                      <div className="mt-3 grid grid-cols-4 gap-2 rounded-lg bg-[#0B0F19] p-2.5 text-center font-mono text-xs">
+                      <div className="mt-3 grid grid-cols-2 gap-2 rounded-lg bg-[#0B0F19] p-2.5 text-center font-mono text-xs sm:grid-cols-4">
                         <div>
                           <div className="text-[10px] text-gray-400">Entry</div>
                           <div className="font-bold text-white">{hasActiveLevels ? v5.entry_price : '—'}</div>
@@ -537,7 +537,7 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
                 </div>
                 <span className="text-xs text-gray-400">Qty: {activePos.qty}</span>
               </div>
-              <div className="grid grid-cols-3 gap-3 text-xs">
+              <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
                 <div>
                   <div className="text-gray-400">Entry Spot</div>
                   <div className="font-mono text-sm font-semibold text-gray-100">{activePos.entry_spot}</div>
@@ -573,7 +573,7 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
       {/* Live / Paper Trade Log */}
       <div className="rounded-xl border border-gray-800 bg-[#111827] p-4">
         <h3 className="mb-3 text-sm font-semibold text-gray-100">Session Execution Log</h3>
-        <div className="max-h-64 overflow-auto">
+        <div className="w-full max-h-64 overflow-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-[#0B0F19] text-gray-400">
               <tr>

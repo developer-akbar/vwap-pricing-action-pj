@@ -178,9 +178,9 @@ export const DashboardBacktest: React.FC<Props> = ({
       )}
 
       {/* Top Control Bar */}
-      <div className="rounded-xl border border-gray-800 bg-[#111827] p-4 shadow-lg">
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="min-w-[240px]">
+      <div className="rounded-xl border border-gray-800 bg-[#111827] p-3.5 shadow-lg sm:p-4">
+        <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-6">
+          <div className="min-w-0 sm:col-span-2 lg:col-span-2">
             <label className="mb-1 block text-xs font-medium text-gray-400">Strategy</label>
             <select
               value={params.strategy_id ?? 'OPTION_VWAP_V5'}
@@ -190,7 +190,7 @@ export const DashboardBacktest: React.FC<Props> = ({
                   strategy_id: e.target.value as 'AG_VWAP_PA' | 'CANDLE_8_V2' | 'OPTION_VWAP_V4' | 'OPTION_VWAP_V5',
                 })
               }
-              className="w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm font-semibold text-amber-400 focus:border-emerald-500 focus:outline-none"
+              className="w-full min-w-0 truncate rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm font-semibold text-amber-400 focus:border-emerald-500 focus:outline-none"
             >
               <option value="OPTION_VWAP_V5">AKAL VWAP Strike (Real Cached Options)</option>
               <option value="AG_VWAP_PA">PJ Futures VWAP &amp; Price Action (Experimental)</option>
@@ -198,16 +198,16 @@ export const DashboardBacktest: React.FC<Props> = ({
               <option value="OPTION_VWAP_V4">Option VWAP V4 Legacy (Experimental)</option>
             </select>
           </div>
-          <div className="min-w-[130px] flex-1">
+          <div className="min-w-0">
             <label className="mb-1 block text-xs font-medium text-gray-400">Capital (₹)</label>
             <input
               type="number"
               value={params.capital}
               onChange={(e) => onParamsChange({ ...params, capital: Number(e.target.value) || 100000 })}
-              className="w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-gray-100 focus:border-emerald-500 focus:outline-none"
+              className="w-full min-w-0 rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-gray-100 focus:border-emerald-500 focus:outline-none"
             />
           </div>
-          <div className="w-24">
+          <div className="min-w-0">
             <label className="mb-1 block text-xs font-medium text-gray-400">Risk %</label>
             <input
               type="number"
@@ -216,10 +216,10 @@ export const DashboardBacktest: React.FC<Props> = ({
               onChange={(e) =>
                 onParamsChange({ ...params, risk_per_trade_pct: Number(e.target.value) || 1 })
               }
-              className="w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-gray-100 focus:border-emerald-500 focus:outline-none"
+              className="w-full min-w-0 rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-gray-100 focus:border-emerald-500 focus:outline-none"
             />
           </div>
-          <div className="w-24">
+          <div className="min-w-0">
             <label className="mb-1 block text-xs font-medium text-gray-400">R:R Ratio</label>
             <input
               type="number"
@@ -228,26 +228,26 @@ export const DashboardBacktest: React.FC<Props> = ({
               onChange={(e) =>
                 onParamsChange({ ...params, risk_reward_ratio: Number(e.target.value) || 1.5 })
               }
-              className="w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-gray-100 focus:border-emerald-500 focus:outline-none"
+              className="w-full min-w-0 rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-gray-100 focus:border-emerald-500 focus:outline-none"
             />
           </div>
-          <div className="w-24">
+          <div className="min-w-0">
             <label className="mb-1 block text-xs font-medium text-gray-400">Lot Size</label>
             <input
               type="number"
               value={params.lot_size}
               onChange={(e) => onParamsChange({ ...params, lot_size: Number(e.target.value) || 65 })}
-              className="w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-gray-100 focus:border-emerald-500 focus:outline-none"
+              className="w-full min-w-0 rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-gray-100 focus:border-emerald-500 focus:outline-none"
             />
           </div>
-          <div className="w-32">
+          <div className="min-w-0">
             <label className="mb-1 block text-xs font-medium text-gray-400">Max Trades / Day</label>
             <select
               value={params.max_trades_per_day}
               onChange={(e) =>
                 onParamsChange({ ...params, max_trades_per_day: Number(e.target.value) || 1 })
               }
-              className="w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-gray-100 focus:border-emerald-500 focus:outline-none"
+              className="w-full min-w-0 rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-gray-100 focus:border-emerald-500 focus:outline-none"
             >
               {[1, 2, 3, 4, 5].map((n) => (
                 <option key={n} value={n}>
@@ -256,26 +256,26 @@ export const DashboardBacktest: React.FC<Props> = ({
               ))}
             </select>
           </div>
-          <div className="min-w-[140px]">
+          <div className="min-w-0">
             <label className="mb-1 block text-xs font-medium text-gray-400">Start Date (1Y Default)</label>
             <input
               type="date"
               value={params.start_date ?? ''}
               onChange={(e) => onParamsChange({ ...params, start_date: e.target.value || null })}
-              className="w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-gray-100 [color-scheme:dark] focus:border-emerald-500 focus:outline-none"
+              className="w-full min-w-0 rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-gray-100 [color-scheme:dark] focus:border-emerald-500 focus:outline-none"
             />
           </div>
-          <div className="min-w-[140px]">
+          <div className="min-w-0">
             <label className="mb-1 block text-xs font-medium text-gray-400">End Date</label>
             <input
               type="date"
               value={params.end_date ?? ''}
               onChange={(e) => onParamsChange({ ...params, end_date: e.target.value || null })}
-              className="w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-gray-100 [color-scheme:dark] focus:border-emerald-500 focus:outline-none"
+              className="w-full min-w-0 rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-gray-100 [color-scheme:dark] focus:border-emerald-500 focus:outline-none"
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 sm:col-span-2 lg:col-span-3">
             <button
               onClick={onRunBacktest}
               disabled={loading}
@@ -341,7 +341,7 @@ export const DashboardBacktest: React.FC<Props> = ({
       </div>
 
       {/* 6 KPI Cards */}
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         <div className="rounded-xl border border-gray-800 bg-[#111827] p-4">
           <div className="flex items-center justify-between text-xs text-gray-400">
             <span>Net 1-Year P&L</span>
@@ -546,7 +546,7 @@ export const DashboardBacktest: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="max-h-[420px] overflow-auto">
+        <div className="w-full max-h-[420px] overflow-x-auto overflow-y-auto">
           <table className="w-full text-left text-xs">
             <thead className="sticky top-0 bg-[#0B0F19] text-gray-400">
               <tr>

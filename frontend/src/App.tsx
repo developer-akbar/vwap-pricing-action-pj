@@ -5,10 +5,12 @@ import {
   CandlestickChart,
   History,
   LayoutDashboard,
+  Menu,
   Radio,
   ShieldCheck,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { api, APP_PIN_STORAGE_KEY } from './api';
 import { ChartInspector } from './components/ChartInspector';
@@ -109,6 +111,7 @@ export function App() {
   const [liveHeader, setLiveHeader] = useState<LiveHeaderResponse | null>(null);
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [pinInput, setPinInput] = useState('');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
     const onUnauthorized = () => setPinModalOpen(true);
@@ -234,9 +237,9 @@ export function App() {
   ];
 
   return (
-    <div className="flex min-h-screen bg-[#0B0F19] text-gray-100">
-      {/* Left Sidebar */}
-      <aside className="flex w-60 shrink-0 flex-col border-r border-gray-800 bg-[#111827]">
+    <div className="flex min-h-screen w-full overflow-x-hidden bg-[#0B0F19] text-gray-100">
+      {/* Desktop Left Sidebar */}
+      <aside className="hidden w-60 shrink-0 flex-col border-r border-gray-800 bg-[#111827] md:flex">
         <div className="border-b border-gray-800 px-4 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
@@ -276,24 +279,91 @@ export function App() {
         </div>
       </aside>
 
+      {/* Mobile Slide-Over Navigation Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 flex md:hidden">
+          <div
+            className="fixed inset-0 bg-black/70 backdrop-blur-xs"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <aside className="relative z-10 flex w-64 max-w-[80vw] flex-col border-r border-gray-800 bg-[#111827] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-gray-800 px-4 py-3.5">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
+                  <Activity className="h-4 w-4" />
+                </div>
+                <div>
+                  <div className="text-sm font-bold tracking-tight text-white">AK Algo</div>
+                  <div className="text-[10px] font-medium text-amber-400">VWAP &amp; Price Action</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label="Close navigation menu"
+                className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-800 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <nav className="flex-1 space-y-1 p-3">
+              {navItems.map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    setPage(item.id);
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-xs font-medium transition ${page === item.id
+                    ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                    : 'text-gray-400 hover:bg-gray-800/60 hover:text-gray-100'
+                    }`}
+                >
+                  {item.icon}
+                  {item.label}
+                </button>
+              ))}
+            </nav>
+            <div className="border-t border-gray-800 p-4 text-[11px] text-gray-400">
+              <div className="flex items-center gap-1.5 text-gray-300">
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                <span>5m IST • EOD 15:15</span>
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+
       {/* Main Content */}
-      <div className="flex flex-1 flex-col overflow-hidden">
-        {/* Top Status Bar (2 Clean Rows) */}
-        <header className="space-y-2.5 border-b border-gray-800 bg-[#111827]/95 px-6 py-3">
-          {/* Row 1: Brand Title + Live Market Ticker Strip + Market Open/Closed Pill */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="shrink-0">
-              <h1 className="text-base font-bold tracking-tight text-white">
-                AK Algo — VWAP &amp; Price Action Studio
-              </h1>
-              <p className="text-[11px] text-gray-400">
-                Intraday Indian Index Options • Fyers API v3 • 1-Year Backtester
-              </p>
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Top Status Bar */}
+        <header className="w-full space-y-2 border-b border-gray-800 bg-[#111827]/95 px-3 py-2.5 md:space-y-2.5 md:px-6 md:py-3">
+          {/* Line 1: Hamburger (mobile) + Title + Market Open/Closed Pill (+ Desktop Ticker) */}
+          <div className="flex items-center justify-between gap-2 md:gap-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Open navigation menu"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-gray-700 bg-[#0B0F19] text-gray-200 hover:border-emerald-500/50 md:hidden"
+              >
+                <Menu className="h-4 w-4" />
+              </button>
+              <div className="min-w-0">
+                <h1 className="truncate text-sm font-bold tracking-tight text-white md:text-base">
+                  <span className="md:hidden">AK Algo</span>
+                  <span className="hidden md:inline">AK Algo — VWAP &amp; Price Action Studio</span>
+                </h1>
+                <p className="hidden truncate text-[11px] text-gray-400 sm:block">
+                  Intraday Indian Index Options • Fyers API v3 • 1-Year Backtester
+                </p>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex shrink-0 items-center gap-3">
+              {/* Desktop inline ticker */}
               {liveHeader && liveHeader.items.some((q) => q.ltp > 0) && (
-                <div className="flex items-center gap-3 overflow-x-auto whitespace-nowrap rounded-xl border border-gray-800 bg-[#0B0F19] px-3.5 py-1.5">
+                <div className="hidden items-center gap-3 overflow-x-auto whitespace-nowrap rounded-xl border border-gray-800 bg-[#0B0F19] px-3.5 py-1.5 lg:flex">
                   {liveHeader.items.map((q) => {
                     const isUp = q.change >= 0;
                     return (
@@ -324,7 +394,7 @@ export function App() {
                 return (
                   <span
                     title="NSE / BSE Market Hours: Mon–Fri 09:15–15:30 IST"
-                    className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-[11px] font-bold tracking-wide ${
+                    className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[10px] font-bold tracking-wide md:px-3 md:text-[11px] ${
                       isMarketOpen
                         ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                         : 'border-amber-500/30 bg-slate-800/80 text-amber-300'
@@ -342,29 +412,56 @@ export function App() {
             </div>
           </div>
 
-          {/* Row 2: Compact Control Strip (Right-Aligned) */}
-          <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-gray-800/80 pt-2.5">
-            <div className="flex flex-wrap items-center gap-2.5">
-              {/* Underlying Selector */}
-              <select
-                value={underlying}
-                onChange={(e) => handleUnderlyingChange(e.target.value as UnderlyingSymbol)}
-                className="h-8 rounded-lg border border-gray-700 bg-[#0B0F19] px-3 text-xs font-semibold text-gray-100 focus:border-emerald-500 focus:outline-none"
-              >
-                <option value={activeFuturesSymbol}>
-                  {activeFuturesSymbol.replace('NSE:', '')} (Futures • True Vol)
-                </option>
-                <option value="NSE:NIFTY50-INDEX">NIFTY 50 (Spot)</option>
-                <option value="NSE:BANKNIFTY-INDEX">BANKNIFTY (Spot)</option>
-              </select>
+          {/* Line 2 (Mobile & Tablet): Horizontal Scrollable Ticker Strip */}
+          {liveHeader && liveHeader.items.some((q) => q.ltp > 0) && (
+            <div className="flex flex-nowrap items-center gap-2 overflow-x-auto pb-1 lg:hidden">
+              {liveHeader.items.map((q) => {
+                const isUp = q.change >= 0;
+                return (
+                  <div
+                    key={q.symbol}
+                    className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-gray-800 bg-[#0B0F19] px-2.5 py-1 text-[11px] tabular-nums"
+                  >
+                    <span className="font-semibold text-gray-300">{q.label}</span>
+                    <span className="font-mono font-bold text-white">
+                      {q.ltp.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                    <span
+                      className={`rounded px-1 py-0.5 font-mono text-[10px] font-semibold ${
+                        isUp ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'
+                      }`}
+                    >
+                      {isUp ? '+' : ''}{q.change_pct.toFixed(2)}%
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
+          {/* Line 3: Compact Control Strip (Full-width stack on mobile, right-aligned on desktop) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-800/80 pt-2 md:justify-end md:gap-2.5 md:pt-2.5">
+            {/* Underlying Selector */}
+            <select
+              value={underlying}
+              onChange={(e) => handleUnderlyingChange(e.target.value as UnderlyingSymbol)}
+              className="h-8 w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 text-xs font-semibold text-gray-100 focus:border-emerald-500 focus:outline-none sm:w-auto"
+            >
+              <option value={activeFuturesSymbol}>
+                {activeFuturesSymbol.replace('NSE:', '')} (Futures • True Vol)
+              </option>
+              <option value="NSE:NIFTY50-INDEX">NIFTY 50 (Spot)</option>
+              <option value="NSE:BANKNIFTY-INDEX">BANKNIFTY (Spot)</option>
+            </select>
+
+            <div className="flex flex-wrap items-center gap-2">
               {/* PAPER vs LIVE Switch + Safety Badge */}
               <div className="flex h-8 items-center gap-2">
                 <div className="flex h-8 items-center rounded-lg border border-gray-700 bg-[#0B0F19] p-0.5 text-xs">
                   <button
                     onClick={() => handleModeToggle('PAPER')}
                     title="PAPER (Simulated): No real orders are sent to FYERS"
-                    className={`h-full rounded-md px-3 font-semibold transition ${mode === 'PAPER'
+                    className={`h-full rounded-md px-2.5 font-semibold transition sm:px-3 ${mode === 'PAPER'
                       ? 'bg-emerald-500 text-gray-950'
                       : 'text-gray-400 hover:text-gray-200'
                       }`}
@@ -374,7 +471,7 @@ export function App() {
                   <button
                     onClick={() => handleModeToggle('LIVE')}
                     title="LIVE (Real FYERS Orders): Sends real intraday orders to FYERS"
-                    className={`h-full rounded-md px-3 font-semibold transition ${mode === 'LIVE' ? 'bg-rose-500 text-white' : 'text-gray-400 hover:text-gray-200'
+                    className={`h-full rounded-md px-2.5 font-semibold transition sm:px-3 ${mode === 'LIVE' ? 'bg-rose-500 text-white' : 'text-gray-400 hover:text-gray-200'
                       }`}
                   >
                     LIVE
@@ -382,42 +479,42 @@ export function App() {
                 </div>
                 <span
                   title={mode === 'LIVE' ? 'Real intraday orders armed on FYERS' : 'Simulated execution only — no real orders'}
-                  className={`inline-flex h-8 items-center whitespace-nowrap rounded-lg border px-2.5 text-[11px] font-semibold ${
+                  className={`inline-flex h-8 items-center whitespace-nowrap rounded-lg border px-2 text-[10px] font-semibold sm:px-2.5 sm:text-[11px] ${
                     mode === 'LIVE'
                       ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
                       : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
                   }`}
                 >
-                  {mode === 'LIVE' ? 'LIVE (Real FYERS Orders)' : 'PAPER (Simulated)'}
+                  {mode === 'LIVE' ? 'LIVE (Real Orders)' : 'PAPER (Simulated)'}
                 </span>
               </div>
-            </div>
 
-            {/* Fyers Connection Badge */}
-            <button
-              onClick={() => setPage('SETUP')}
-              className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-xs font-medium transition ${fyersStatus?.has_token
-                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
-                : 'border-amber-500/40 bg-amber-500/10 text-amber-400'
-                }`}
-            >
-              {fyersStatus?.has_token ? (
-                <>
-                  <Wifi className="h-3.5 w-3.5" />
-                  Fyers Connected
-                </>
-              ) : (
-                <>
-                  <WifiOff className="h-3.5 w-3.5" />
-                  Demo Feed (Connect Fyers)
-                </>
-              )}
-            </button>
+              {/* Fyers Connection Badge */}
+              <button
+                onClick={() => setPage('SETUP')}
+                className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium transition sm:px-3 ${fyersStatus?.has_token
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                  : 'border-amber-500/40 bg-amber-500/10 text-amber-400'
+                  }`}
+              >
+                {fyersStatus?.has_token ? (
+                  <>
+                    <Wifi className="h-3.5 w-3.5" />
+                    Fyers Connected
+                  </>
+                ) : (
+                  <>
+                    <WifiOff className="h-3.5 w-3.5" />
+                    Connect Fyers
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </header>
 
         {/* Page Body */}
-        <main className="flex-1 overflow-y-auto p-6">
+        <main className="flex-1 overflow-y-auto p-3 sm:p-4 md:p-6">
           {page === 'DASHBOARD' && (
             <DashboardBacktest
               backtest={backtest}

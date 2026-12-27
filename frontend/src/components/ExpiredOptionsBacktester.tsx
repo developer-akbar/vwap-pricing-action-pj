@@ -323,7 +323,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
         horzLines: { color: '#1F2937' },
       },
       width: chartContainerRef.current.clientWidth,
-      height: 430,
+      height: window.innerWidth < 640 ? 320 : 440,
       timeScale: {
         timeVisible: true,
         secondsVisible: false,
@@ -825,7 +825,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
               </div>
             </div>
 
-            <div className="max-h-64 overflow-y-auto rounded-lg border border-gray-800 bg-[#0B0F19]">
+            <div className="w-full max-h-64 overflow-auto rounded-lg border border-gray-800 bg-[#0B0F19]">
               <table className="w-full text-left text-xs">
                 <thead className="sticky top-0 border-b border-gray-800 bg-[#111827] text-[11px] uppercase text-gray-400">
                   <tr>
@@ -1304,7 +1304,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
                 <select
                   value={activeChartKey}
                   onChange={(e) => setActiveChartKey(e.target.value)}
-                  className="rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-1.5 text-xs font-semibold text-amber-400"
+                  className="w-full max-w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-1.5 text-xs font-semibold text-amber-400 sm:w-auto"
                 >
                   {result.contracts.map((c) => {
                     const key = `${c.date ?? ''}|${c.symbol}`;
