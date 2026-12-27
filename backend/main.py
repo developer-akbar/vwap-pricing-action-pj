@@ -643,7 +643,7 @@ def get_day_candles(
                 else:
                     exp_daily = get_cached_expired_daily(option_symbol, "5", date)
                     if exp_daily:
-                        opt_df = compute_v4_option_indicators(exp_daily)
+                        opt_df = compute_v4_option_indicators(exp_daily, {})
                         if not opt_df.empty:
                             opt_df["ema_5"] = opt_df["close"].ewm(span=5, adjust=False).mean()
                             opt_df["ema_13"] = opt_df["close"].ewm(span=13, adjust=False).mean()
