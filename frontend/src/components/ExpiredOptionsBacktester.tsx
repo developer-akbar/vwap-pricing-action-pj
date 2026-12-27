@@ -114,12 +114,13 @@ export const ExpiredOptionsBacktester: React.FC = () => {
   // Pine Script V4 Parameters (validated winning C1 preset defaults)
   const [spotBiasMode, setSpotBiasMode] = useState<'OFF (Option Chart Only)' | 'Morning Free + V11 HTF' | 'Strict V11 Spot Bias'>('Morning Free + V11 HTF');
   const [startHour, setStartHour] = useState<number>(9);
-  const [startMin, setStartMin] = useState<number>(30);
+  const [startMin, setStartMin] = useState<number>(19);
   const [endHour, setEndHour] = useState<number>(11);
   const [endMin, setEndMin] = useState<number>(30);
-  const [maxTradesPerDay, setMaxTradesPerDay] = useState<number>(3);
+  const [maxTradesPerDay, setMaxTradesPerDay] = useState<number>(2);
   const [stopAfterFirstWin, setStopAfterFirstWin] = useState<boolean>(true);
-  const [requireSpotOrBreakout, setRequireSpotOrBreakout] = useState<boolean>(true);
+  const [requireSpotOrBreakout, setRequireSpotOrBreakout] = useState<boolean>(false);
+  const [requireFuturesVwap, setRequireFuturesVwap] = useState<boolean>(true);
   const [bookPartialAt1R, setBookPartialAt1R] = useState<boolean>(false);
   const [lockHalfRAt1R, setLockHalfRAt1R] = useState<boolean>(false);
   const [vwapBodyPct, setVwapBodyPct] = useState<number>(0.35);
@@ -249,6 +250,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
           max_trades_per_day: maxTradesPerDay,
           stop_after_first_win: stopAfterFirstWin,
           require_spot_or_breakout: requireSpotOrBreakout,
+          require_futures_vwap: requireFuturesVwap,
           book_partial_at_1r: bookPartialAt1R,
           lock_half_r_at_1r: lockHalfRAt1R,
           vwap_body_pct: vwapBodyPct,
@@ -1024,6 +1026,10 @@ export const ExpiredOptionsBacktester: React.FC = () => {
             <label className="flex items-center gap-1.5 text-emerald-300 font-medium">
               <input type="checkbox" checked={requireSpotOrBreakout} onChange={(e) => setRequireSpotOrBreakout(e.target.checked)} className="accent-emerald-500" />
               Spot 15m OR Breakout (09:15–09:30)
+            </label>
+            <label className="flex items-center gap-1.5 text-amber-300 font-medium">
+              <input type="checkbox" checked={requireFuturesVwap} onChange={(e) => setRequireFuturesVwap(e.target.checked)} className="accent-amber-500" />
+              Futures VWAP Side + Option VWAP Cross
             </label>
           </div>
         </div>

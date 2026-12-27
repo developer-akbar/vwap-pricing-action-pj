@@ -473,20 +473,21 @@ def backtest_single_expired_contract(
     spot_lookup: dict[int, tuple[int, int, int, float, float]] | None = None,
     spot_or_map: dict[str, tuple[float, float]] | None = None,
     breakout_time_map: dict[str, str] | None = None,
+    fut_vwap_lookup: dict[int, tuple[float, float, float]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Simulate V4 trades on one expired option contract and annotate candles."""
     if df.empty:
         return [], []
 
     start_h = int(params.get("start_hour", 9))
-    start_m = int(params.get("start_min", 30))
+    start_m = int(params.get("start_min", 19))
     end_h = int(params.get("end_hour", 11))
     end_m = int(params.get("end_min", 30))
     start_t = dt_time(start_h, start_m)
     end_t = dt_time(end_h, end_m)
     eod_t = dt_time(15, 15)
 
-    max_trades_day = int(params.get("max_trades_per_day", 3))
+    max_trades_day = int(params.get("max_trades_per_day", 2))
     stop_after_first_win = bool(params.get("stop_after_first_win", True))
     if stop_after_first_win:
         max_trades_day = min(max_trades_day, 2)
@@ -504,7 +505,8 @@ def backtest_single_expired_contract(
     sl_buffer = float(params.get("sl_buffer", 1.0))
     lot_size = int(params.get("lot_size", 65))
     spot_bias_mode = str(params.get("spot_bias_mode", "Morning Free + V11 HTF"))
-    require_spot_or_breakout = bool(params.get("require_spot_or_breakout", True))
+    require_spot_or_breakout = bool(params.get("require_spot_or_breakout", False))
+    require_futures_vwap = bool(params.get("require_futures_vwap", True))
 
     trades: list[dict[str, Any]] = []
     markers_by_idx: dict[int, dict[str, Any]] = {}
@@ -626,6 +628,14 @@ def backtest_single_expired_contract(
                     pass
             if not bool(row["raw_v4_signal"]):
                 continue
+
+            # Left Chart (Futures): Real-volume Futures VWAP directional confirmation
+            if require_futures_vwap and fut_vwap_lookup and bar_ts in fut_vwap_lookup:
+                fut_o, fut_c, fut_v = fut_vwap_lookup[bar_ts]
+                if option_type == "CE" and not (fut_c > fut_v and fut_c > fut_o):
+                    continue
+                if option_type == "PE" and not (fut_c < fut_v and fut_c < fut_o):
+                    continue
 
             # Optional Spot 15m Opening Range Breakout (09:15-09:30 IST)
             if require_spot_or_breakout and spot_or_map and date_str in spot_or_map and spot_lookup and bar_ts in spot_lookup:
@@ -771,6 +781,7 @@ def run_expired_options_backtest(payload: dict[str, Any]) -> dict[str, Any]:
             spot_lookup=spot_lookup,
             spot_or_map=spot_or_map,
             breakout_time_map=breakout_time_map,
+            fut_vwap_lookup=fut_vwap_lookup,
         )
         all_trades.extend(trades_out)
         contract_results.append(
@@ -1309,11 +1320,12 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
     elif plan_mode == "STANDARD":
         max_uncached_calls = 10
     params = dict(payload.get("params") or {})
-    # Enforce validated winning C1 preset defaults if not overridden
+    # Enforce updated 1-lot + Futures VWAP confirmation defaults if not overridden
     params.setdefault("start_hour", 9)
-    params.setdefault("start_min", 30)
+    params.setdefault("start_min", 19)
     params.setdefault("end_hour", 11)
     params.setdefault("end_min", 30)
+    params.setdefault("max_trades_per_day", 2)
     params.setdefault("rr_ratio", 1.3)
     params.setdefault("min_sl_pts", 6.0)
     params.setdefault("max_sl_pts", 21.0)
@@ -1323,18 +1335,22 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
     params.setdefault("lock_half_r_at_1r", False)
     params.setdefault("stop_after_first_win", True)
     params.setdefault("spot_bias_mode", "Morning Free + V11 HTF")
-    params.setdefault("require_spot_or_breakout", True)
+    params.setdefault("require_spot_or_breakout", False)
+    params.setdefault("require_futures_vwap", True)
 
     if not days:
         raise ValueError("Select at least one trading day from Step 1 to backtest.")
 
     spot_bias_mode = str(params.get("spot_bias_mode", "Morning Free + V11 HTF"))
-    require_spot_or_breakout = bool(params.get("require_spot_or_breakout", True))
+    require_spot_or_breakout = bool(params.get("require_spot_or_breakout", False))
+    require_futures_vwap = bool(params.get("require_futures_vwap", True))
     spot_lookup: dict[int, tuple[int, int, int, float, float]] | None = None
     spot_or_map: dict[str, tuple[float, float]] | None = None
+    fut_vwap_lookup: dict[int, tuple[float, float, float]] | None = None
+    all_from = min(str(d["date"]) for d in days)
+    all_to = max(str(d["date"]) for d in days)
+
     if spot_bias_mode != "OFF (Option Chart Only)" or require_spot_or_breakout:
-        all_from = min(str(d["date"]) for d in days)
-        all_to = max(str(d["date"]) for d in days)
         spot_from = (datetime.strptime(all_from, "%Y-%m-%d").date() - timedelta(days=12)).strftime("%Y-%m-%d")
         spot_df = _fetch_spot_for_v11(underlying, spot_from, all_to)
         if not spot_df.empty:
@@ -1347,6 +1363,28 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
                 or_g = g[g["time_obj"] <= dt_time(9, 25)]
                 if not or_g.empty:
                     spot_or_map[str(d_str)] = (float(or_g["high"].max()), float(or_g["low"].min()))
+
+    if require_futures_vwap:
+        nifty_fut = get_current_nifty_futures_symbol()
+        fut_sym = nifty_fut.replace("NSE:NIFTY", "BSE:SENSEX") if "SENSEX" in underlying.upper() else nifty_fut
+        fut_df = _fetch_spot_for_v11(fut_sym, all_from, all_to)
+        if not fut_df.empty:
+            fut_df["date_str"] = fut_df["timestamp"].dt.strftime("%Y-%m-%d")
+            fut_df["rng"] = (fut_df["high"] - fut_df["low"]).clip(lower=1e-4)
+            fut_df["eff_vol"] = fut_df["volume"].where(fut_df["volume"] > 0, fut_df["rng"])
+            fut_df["hlc3"] = (fut_df["high"] + fut_df["low"] + fut_df["close"]) / 3.0
+            fut_df["tpv"] = fut_df["hlc3"] * fut_df["eff_vol"]
+            fut_df["fut_vwap"] = (
+                fut_df.groupby("date_str")["tpv"].cumsum()
+                / fut_df.groupby("date_str")["eff_vol"].cumsum()
+            )
+            fut_vwap_lookup = {}
+            for _, fr in fut_df.iterrows():
+                fut_vwap_lookup[int(fr["timestamp"].timestamp())] = (
+                    float(fr["open"]),
+                    float(fr["close"]),
+                    float(fr["fut_vwap"]),
+                )
 
     # Build ordered list of (day_obj, option_symbol_or_None, option_type) targets
     targets: list[tuple[dict[str, Any], str | None, str]] = []
@@ -1440,6 +1478,7 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
             spot_lookup=spot_lookup,
             spot_or_map=spot_or_map,
             breakout_time_map=breakout_time_map,
+            fut_vwap_lookup=fut_vwap_lookup,
         )
         all_trades.extend(trades_out)
         contract_results.append(
