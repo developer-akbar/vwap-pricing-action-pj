@@ -1,15 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
+  Database,
   ExternalLink,
   KeyRound,
   Link2,
   ShieldCheck,
+  Upload,
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
-import type { FyersStatus } from '../types';
+import type { DbStats, FyersStatus } from '../types';
 
 interface Props {
   onStatusUpdated: (s: FyersStatus) => void;
@@ -24,6 +26,14 @@ export const FyersSetupManual: React.FC<Props> = ({ onStatusUpdated }) => {
   const [loginUrl, setLoginUrl] = useState('');
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [dbStats, setDbStats] = useState<DbStats | null>(null);
+  const [dbUploading, setDbUploading] = useState(false);
+  const [dbMsg, setDbMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const loadDbStats = () => {
+    api.getDbStats().then(setDbStats).catch(() => {});
+  };
 
   useEffect(() => {
     api.getFyersStatus().then((st) => {
@@ -31,7 +41,28 @@ export const FyersSetupManual: React.FC<Props> = ({ onStatusUpdated }) => {
       if (st.redirect_uri) setRedirectUri(st.redirect_uri);
       onStatusUpdated(st);
     });
+    loadDbStats();
   }, []);
+
+  const handleDbUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setDbUploading(true);
+    setDbMsg(null);
+    try {
+      const res = await api.importSqliteDb(file);
+      setDbStats(res.stats);
+      setDbMsg({
+        ok: true,
+        text: `Restored ${res.imported_option_days} option days, ${res.imported_spot_days} scanned spot days, and ${res.imported_expiries} expiries into ${res.db_mode}!`,
+      });
+    } catch (err: unknown) {
+      setDbMsg({ ok: false, text: err instanceof Error ? err.message : 'Upload failed' });
+    } finally {
+      setDbUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
 
   const handleGenerateLogin = async () => {
     setBusy(true);
@@ -224,6 +255,73 @@ export const FyersSetupManual: React.FC<Props> = ({ onStatusUpdated }) => {
                 <span>Live mode resolves weekly ATM strikes via fyers.optionchain() and places INTRADAY market orders.</span>
               </li>
             </ul>
+
+            {/* Cloud & Local Database Sync (pj_algo.db) */}
+            <div className="mt-4 space-y-3 rounded-xl border border-gray-800 bg-[#0B0F19] p-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 font-semibold text-gray-100">
+                  <Database className="h-4 w-4 text-cyan-400" />
+                  <span>Cloud &amp; Local Database Sync (pj_algo.db)</span>
+                </div>
+                {dbStats && (
+                  <span
+                    className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                      dbStats.db_mode === 'TURSO_CLOUD'
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-slate-800 text-cyan-300'
+                    }`}
+                  >
+                    {dbStats.db_mode}
+                  </span>
+                )}
+              </div>
+
+              {dbStats && (
+                <div className="grid grid-cols-3 gap-2 text-center font-mono text-[11px]">
+                  <div className="rounded-lg bg-[#111827] p-2">
+                    <div className="text-[10px] text-gray-400">Option Days</div>
+                    <div className="font-bold text-white">{dbStats.cached_option_days}</div>
+                  </div>
+                  <div className="rounded-lg bg-[#111827] p-2">
+                    <div className="text-[10px] text-gray-400">Spot Days</div>
+                    <div className="font-bold text-white">{dbStats.scanned_spot_days}</div>
+                  </div>
+                  <div className="rounded-lg bg-[#111827] p-2">
+                    <div className="text-[10px] text-gray-400">Expiries</div>
+                    <div className="font-bold text-white">{dbStats.cached_expiries}</div>
+                  </div>
+                </div>
+              )}
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".db,.sqlite,.sqlite3"
+                onChange={handleDbUpload}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={dbUploading}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-2 text-xs font-semibold text-cyan-300 transition hover:bg-cyan-500/25 disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {dbUploading ? 'Uploading & Merging Cache...' : 'Upload pj_algo.db Cache'}
+              </button>
+
+              {dbMsg && (
+                <div
+                  className={`rounded-lg border p-2.5 text-[11px] ${
+                    dbMsg.ok
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                      : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                  }`}
+                >
+                  {dbMsg.text}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       ) : (

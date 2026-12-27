@@ -197,6 +197,21 @@ export interface LiveTrade {
   order_id: string | null;
 }
 
+export interface DbStats {
+  db_mode: 'TURSO_CLOUD' | 'LOCAL_SQLITE' | string;
+  cached_option_days: number;
+  scanned_spot_days: number;
+  cached_expiries: number;
+}
+
+export interface DbImportResult {
+  db_mode: string;
+  imported_option_days: number;
+  imported_spot_days: number;
+  imported_expiries: number;
+  stats: DbStats;
+}
+
 export interface LiveHeaderQuoteItem {
   symbol: string;
   label: string;

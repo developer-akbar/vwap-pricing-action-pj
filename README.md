@@ -160,6 +160,31 @@ All historical Spot, Futures, and Expired F&O option candles, scanned trading da
 
 ---
 
+## Cloud Deployment (Option A: Vercel + Koyeb + Turso)
+
+**AK Algo** supports running 100% locally (`backend/pj_algo.db`) OR deployed to the cloud with **Vercel** (frontend), **Koyeb** (FastAPI backend), and **Turso** (Cloud SQLite):
+
+### 1. Turso Cloud SQLite Setup
+1. Create a database on [turso.tech](https://turso.tech) and generate an auth token.
+2. Note your `TURSO_DATABASE_URL` (`libsql://...turso.io` or `https://...turso.io`) and `TURSO_AUTH_TOKEN`.
+
+### 2. Koyeb Backend Setup (`backend/Dockerfile` & `backend/Procfile`)
+Deploy the `backend/` folder to Koyeb (Docker or Buildpack) and set these environment variables:
+- `TURSO_DATABASE_URL`: Your Turso database URL (if unset, falls back to local `backend/pj_algo.db`).
+- `TURSO_AUTH_TOKEN`: Your Turso auth token.
+- `APP_ACCESS_PIN`: Optional PIN to protect all `/api/*` routes (exempts `/api/health` and `/api/fyers/callback`).
+- `CORS_ORIGINS`: Comma-separated allowed frontend origins (e.g. `https://your-app.vercel.app,http://127.0.0.1:5173`).
+
+### 3. Vercel Frontend Setup (`frontend/`)
+Deploy `frontend/` to Vercel (`npm run build`, output `dist/`) and set:
+- `VITE_API_BASE_URL`: Your Koyeb backend URL (e.g. `https://ak-algo-api.koyeb.app`).
+
+### 4. One-Click Cache Upload (`pj_algo.db`)
+1. Open the deployed app, enter your `APP_ACCESS_PIN` if prompted, and go to **Fyers & Manual**.
+2. In **Cloud & Local Database Sync (`pj_algo.db`)**, click **Upload `pj_algo.db` Cache** and select your local `backend/pj_algo.db` to restore all cached option days, scanned spot days, and expiries into Turso Cloud in one click.
+
+---
+
 ## Validated Strategy Defaults & Changelog
 
 ### Current Validated 1-Lot Defaults (`V5`)

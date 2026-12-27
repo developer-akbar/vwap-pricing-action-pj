@@ -10,7 +10,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { api } from './api';
+import { api, APP_PIN_STORAGE_KEY } from './api';
 import { ChartInspector } from './components/ChartInspector';
 import { DashboardBacktest } from './components/DashboardBacktest';
 import { ExpiredOptionsBacktester } from './components/ExpiredOptionsBacktester';
@@ -73,6 +73,23 @@ export function App() {
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [selectedTrade, setSelectedTrade] = useState<BacktestTrade | null>(null);
   const [liveHeader, setLiveHeader] = useState<LiveHeaderResponse | null>(null);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [pinInput, setPinInput] = useState('');
+
+  useEffect(() => {
+    const onUnauthorized = () => setPinModalOpen(true);
+    window.addEventListener('ak-algo-unauthorized', onUnauthorized);
+    return () => window.removeEventListener('ak-algo-unauthorized', onUnauthorized);
+  }, []);
+
+  const handleSavePin = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pinInput.trim()) return;
+    window.localStorage.setItem(APP_PIN_STORAGE_KEY, pinInput.trim());
+    setPinModalOpen(false);
+    setPinInput('');
+    window.location.reload();
+  };
 
   useEffect(() => {
     const loadHeader = () => {
@@ -387,6 +404,40 @@ export function App() {
           {page === 'SETUP' && <FyersSetupManual onStatusUpdated={setFyersStatus} />}
         </main>
       </div>
+
+      {/* Access PIN Lock Screen Modal (when APP_ACCESS_PIN returns 401) */}
+      {pinModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={handleSavePin}
+            className="w-full max-w-sm space-y-4 rounded-2xl border border-gray-800 bg-[#111827] p-6 shadow-2xl"
+          >
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-500/15 text-amber-400">
+                <ShieldCheck className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-white">AK Algo — Enter Access PIN</h2>
+                <p className="text-[11px] text-gray-400">Protected cloud backend. Enter PIN to unlock.</p>
+              </div>
+            </div>
+            <input
+              type="password"
+              autoFocus
+              placeholder="Enter Access PIN..."
+              value={pinInput}
+              onChange={(e) => setPinInput(e.target.value)}
+              className="w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="w-full rounded-lg bg-emerald-500 py-2 text-xs font-bold text-gray-950 transition hover:bg-emerald-400"
+            >
+              Unlock AK Algo
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

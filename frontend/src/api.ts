@@ -2,6 +2,8 @@ import type {
   BacktestParams,
   BacktestResponse,
   DayCandlesResponse,
+  DbImportResult,
+  DbStats,
   ExpiredBacktestResponse,
   ExpiredContractItem,
   ExpiredQuota,
@@ -13,13 +15,31 @@ import type {
   TradeMode,
 } from './types';
 
-const API_BASE = '/api';
+const envApiBase = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL;
+const API_BASE = envApiBase ? `${envApiBase.replace(/\/$/, '')}/api` : '/api';
+
+export const APP_PIN_STORAGE_KEY = 'ak_algo_pin';
+
+function getAuthHeaders(extra?: HeadersInit): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (extra && !(extra instanceof Headers) && !Array.isArray(extra)) {
+    Object.assign(headers, extra);
+  }
+  const pin = typeof window !== 'undefined' ? window.localStorage.getItem(APP_PIN_STORAGE_KEY) : null;
+  if (pin) {
+    headers['X-App-Pin'] = pin;
+  }
+  return headers;
+}
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json' },
     ...options,
+    headers: getAuthHeaders({ 'Content-Type': 'application/json', ...(options?.headers as Record<string, string> | undefined) }),
   });
+  if (res.status === 401 && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('ak-algo-unauthorized'));
+  }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(err.detail || `Request failed: ${res.status}`);
@@ -74,6 +94,26 @@ export const api = {
     request<{ connected: boolean; profile_name?: string; message: string }>('/fyers/test'),
 
   getLiveHeader: () => request<LiveHeaderResponse>('/market/live-header'),
+
+  getDbStats: () => request<DbStats>('/admin/db/stats'),
+
+  importSqliteDb: async (file: File): Promise<DbImportResult> => {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch(`${API_BASE}/admin/db/import-sqlite`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: form,
+    });
+    if (res.status === 401 && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('ak-algo-unauthorized'));
+    }
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || `Upload failed: ${res.status}`);
+    }
+    return res.json() as Promise<DbImportResult>;
+  },
 
   getScannerStatus: (underlying: string, maxTradesPerDay = 2, stopAfterFirstWin = true) =>
     request<ScannerStatus>(

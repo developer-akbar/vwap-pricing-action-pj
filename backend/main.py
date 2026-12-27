@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import csv
 import io
+import os
+import tempfile
 import threading
 import uuid
 from datetime import datetime
@@ -11,9 +13,9 @@ from typing import Any
 
 import openpyxl
 from openpyxl.styles import Font, PatternFill
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from candlestick_patterns import detect_8_candlestick_patterns, run_8_pattern_v2_backtest
@@ -28,9 +30,11 @@ from expired_options_service import (
 from option_vwap_v4 import run_option_vwap_v4_backtest
 from database import (
     get_cached_option_candles,
+    get_db_stats,
     get_fyers_config,
     get_latest_backtest_run,
     get_open_live_trades,
+    import_sqlite_file,
     init_db,
     list_live_trades,
     save_backtest_run,
@@ -67,9 +71,28 @@ app = FastAPI(
     version="1.0.0",
 )
 
+
+@app.middleware("http")
+async def app_pin_middleware(request: Request, call_next):
+    app_pin = os.getenv("APP_ACCESS_PIN", "").strip()
+    if (
+        app_pin
+        and request.method != "OPTIONS"
+        and request.url.path.startswith("/api/")
+        and request.url.path not in ("/api/health", "/api/fyers/callback")
+    ):
+        provided = request.headers.get("X-App-Pin", "").strip()
+        if provided != app_pin:
+            return JSONResponse(status_code=401, content={"detail": "Invalid or missing Access PIN"})
+    return await call_next(request)
+
+
+_cors_env = os.getenv("CORS_ORIGINS", "http://127.0.0.1:5173,http://localhost:5173")
+_cors_origins = [o.strip() for o in _cors_env.split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -601,6 +624,34 @@ def export_backtest_xlsx() -> StreamingResponse:
 def market_live_header() -> dict[str, Any]:
     """Return live NIFTY 50, SENSEX, and active NIFTY FUT quotes in 1 fyers.quotes() call."""
     return get_live_header_quotes()
+
+
+@app.get("/api/admin/db/stats")
+def admin_db_stats() -> dict[str, Any]:
+    """Return active database mode (LOCAL_SQLITE or TURSO_CLOUD) and cached table counts."""
+    return get_db_stats()
+
+
+@app.post("/api/admin/db/import-sqlite")
+async def admin_db_import_sqlite(file: UploadFile = File(...)) -> dict[str, Any]:
+    """Upload a local pj_algo.db SQLite file and upsert its cached tables into the active DB."""
+    if not file.filename or not file.filename.endswith((".db", ".sqlite", ".sqlite3")):
+        raise HTTPException(status_code=400, detail="Please upload a valid .db / .sqlite file.")
+    tmp_path = ""
+    try:
+        content = await file.read()
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".db") as tmp:
+            tmp.write(content)
+            tmp_path = tmp.name
+        return import_sqlite_file(tmp_path)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Failed to import SQLite cache: {exc}") from exc
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
 
 @app.get("/api/scanner/status")

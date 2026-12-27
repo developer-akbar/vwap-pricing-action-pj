@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -12,9 +13,101 @@ from typing import Any, Iterator
 DB_PATH = Path(__file__).resolve().parent / "pj_algo.db"
 
 
+class _TursoRow(dict):
+    """Dict subclass mimicking sqlite3.Row (supports both string keys and integer indices)."""
+
+    def __init__(self, columns: list[str], values: tuple[Any, ...] | list[Any]):
+        super().__init__(zip(columns, values))
+        self._values = tuple(values)
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, int):
+            return self._values[key]
+        return super().__getitem__(key)
+
+
+class _TursoCursor:
+    """sqlite3.Cursor-compatible wrapper around a libsql_client ResultSet."""
+
+    def __init__(self, rs: Any):
+        cols = list(getattr(rs, "columns", []) or [])
+        raw_rows = list(getattr(rs, "rows", []) or [])
+        self._rows = [_TursoRow(cols, r) for r in raw_rows]
+        self._idx = 0
+        self.rowcount = int(getattr(rs, "rows_affected", 0) or 0)
+        self.lastrowid = getattr(rs, "last_insert_rowid", None)
+
+    def fetchone(self) -> _TursoRow | None:
+        if self._idx >= len(self._rows):
+            return None
+        row = self._rows[self._idx]
+        self._idx += 1
+        return row
+
+    def fetchall(self) -> list[_TursoRow]:
+        rem = self._rows[self._idx :]
+        self._idx = len(self._rows)
+        return rem
+
+    def __iter__(self):
+        return iter(self._rows)
+
+
+class _TursoConn:
+    """sqlite3.Connection-compatible wrapper around libsql_client sync client."""
+
+    def __init__(self, url: str, auth_token: str):
+        import libsql_client  # type: ignore
+
+        http_url = url.strip()
+        if http_url.startswith("libsql://"):
+            http_url = "https://" + http_url[len("libsql://") :]
+        self._client = libsql_client.create_client_sync(url=http_url, auth_token=auth_token.strip())
+
+    def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> _TursoCursor:
+        rs = self._client.execute(sql, list(params) if params else None)
+        return _TursoCursor(rs)
+
+    def executemany(self, sql: str, seq_of_params: list[tuple[Any, ...]] | list[list[Any]]) -> None:
+        if not seq_of_params:
+            return
+        stmts = [(sql, list(p)) for p in seq_of_params]
+        self._client.batch(stmts)
+
+    def executescript(self, script: str) -> None:
+        stmts = [s.strip() for s in script.split(";") if s.strip()]
+        if stmts:
+            self._client.batch(stmts)
+
+    def commit(self) -> None:
+        pass
+
+    def close(self) -> None:
+        self._client.close()
+
+
+def get_db_mode() -> str:
+    """Return 'TURSO_CLOUD' if Turso env vars are configured, else 'LOCAL_SQLITE'."""
+    if os.getenv("TURSO_DATABASE_URL", "").strip() and os.getenv("TURSO_AUTH_TOKEN", "").strip():
+        return "TURSO_CLOUD"
+    return "LOCAL_SQLITE"
+
+
 @contextmanager
-def get_conn() -> Iterator[sqlite3.Connection]:
-    """Yield a sqlite3 connection with Row factory and auto-commit."""
+def get_conn() -> Iterator[Any]:
+    """Yield a Turso Cloud or local sqlite3 connection with Row factory and auto-commit."""
+    if get_db_mode() == "TURSO_CLOUD":
+        conn = _TursoConn(
+            os.environ["TURSO_DATABASE_URL"],
+            os.environ["TURSO_AUTH_TOKEN"],
+        )
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
+        return
+
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     try:
@@ -22,6 +115,9 @@ def get_conn() -> Iterator[sqlite3.Connection]:
         conn.commit()
     finally:
         conn.close()
+
+
+get_connection = get_conn
 
 
 def init_db() -> None:
@@ -506,3 +602,90 @@ def save_cached_scanned_days(underlying: str, days: list[dict[str, Any]]) -> Non
             """,
             [(underlying, str(d["date"]), json.dumps(d), now_iso) for d in days],
         )
+
+
+def get_db_stats() -> dict[str, Any]:
+    """Return active database mode and cached table row counts."""
+    with get_conn() as conn:
+        opt_days = int(conn.execute("SELECT COUNT(*) AS cnt FROM expired_fno_daily_cache").fetchone()["cnt"])
+        spot_days = int(conn.execute("SELECT COUNT(*) AS cnt FROM scanned_spot_days_cache").fetchone()["cnt"])
+        expiries = int(conn.execute("SELECT COUNT(*) AS cnt FROM expired_contracts_cache").fetchone()["cnt"])
+    return {
+        "db_mode": get_db_mode(),
+        "cached_option_days": opt_days,
+        "scanned_spot_days": spot_days,
+        "cached_expiries": expiries,
+    }
+
+
+def import_sqlite_file(sqlite_path: str) -> dict[str, Any]:
+    """Read cached tables from an uploaded local .db file and upsert into the active DB."""
+    src = sqlite3.connect(sqlite_path)
+    src.row_factory = sqlite3.Row
+    imported_option_days = 0
+    imported_spot_days = 0
+    imported_expiries = 0
+    try:
+        tables = {
+            r["name"]
+            for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+
+        with get_conn() as dst:
+            if "expired_fno_daily_cache" in tables:
+                rows = src.execute(
+                    "SELECT option_symbol, trade_date, candles_json, created_at FROM expired_fno_daily_cache"
+                ).fetchall()
+                for i in range(0, len(rows), 100):
+                    chunk = rows[i : i + 100]
+                    dst.executemany(
+                        """
+                        INSERT OR REPLACE INTO expired_fno_daily_cache (
+                            option_symbol, trade_date, candles_json, created_at
+                        ) VALUES (?, ?, ?, ?)
+                        """,
+                        [(r["option_symbol"], r["trade_date"], r["candles_json"], r["created_at"]) for r in chunk],
+                    )
+                imported_option_days = len(rows)
+
+            if "scanned_spot_days_cache" in tables:
+                rows = src.execute(
+                    "SELECT underlying, trade_date, day_json, created_at FROM scanned_spot_days_cache"
+                ).fetchall()
+                for i in range(0, len(rows), 100):
+                    chunk = rows[i : i + 100]
+                    dst.executemany(
+                        """
+                        INSERT OR REPLACE INTO scanned_spot_days_cache (
+                            underlying, trade_date, day_json, created_at
+                        ) VALUES (?, ?, ?, ?)
+                        """,
+                        [(r["underlying"], r["trade_date"], r["day_json"], r["created_at"]) for r in chunk],
+                    )
+                imported_spot_days = len(rows)
+
+            if "expired_contracts_cache" in tables:
+                rows = src.execute(
+                    "SELECT underlying, expiry_date, contracts_json, created_at FROM expired_contracts_cache"
+                ).fetchall()
+                for i in range(0, len(rows), 100):
+                    chunk = rows[i : i + 100]
+                    dst.executemany(
+                        """
+                        INSERT OR REPLACE INTO expired_contracts_cache (
+                            underlying, expiry_date, contracts_json, created_at
+                        ) VALUES (?, ?, ?, ?)
+                        """,
+                        [(r["underlying"], r["expiry_date"], r["contracts_json"], r["created_at"]) for r in chunk],
+                    )
+                imported_expiries = len(rows)
+    finally:
+        src.close()
+
+    return {
+        "db_mode": get_db_mode(),
+        "imported_option_days": imported_option_days,
+        "imported_spot_days": imported_spot_days,
+        "imported_expiries": imported_expiries,
+        "stats": get_db_stats(),
+    }
