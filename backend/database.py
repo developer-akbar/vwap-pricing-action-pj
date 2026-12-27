@@ -689,3 +689,40 @@ def import_sqlite_file(sqlite_path: str) -> dict[str, Any]:
         "imported_expiries": imported_expiries,
         "stats": get_db_stats(),
     }
+
+
+def import_cache_batch(table: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Upsert a JSON batch of cache rows into the active DB (Turso Cloud or local SQLite)."""
+    allowed = {
+        "expired_fno_daily_cache": (
+            """
+            INSERT OR REPLACE INTO expired_fno_daily_cache (
+                option_symbol, trade_date, candles_json, created_at
+            ) VALUES (?, ?, ?, ?)
+            """,
+            lambda r: (r["option_symbol"], r["trade_date"], r["candles_json"], r.get("created_at") or datetime.now(timezone.utc).isoformat()),
+        ),
+        "scanned_spot_days_cache": (
+            """
+            INSERT OR REPLACE INTO scanned_spot_days_cache (
+                underlying, trade_date, day_json, created_at
+            ) VALUES (?, ?, ?, ?)
+            """,
+            lambda r: (r["underlying"], r["trade_date"], r["day_json"], r.get("created_at") or datetime.now(timezone.utc).isoformat()),
+        ),
+        "expired_contracts_cache": (
+            """
+            INSERT OR REPLACE INTO expired_contracts_cache (
+                underlying, expiry_date, contracts_json, created_at
+            ) VALUES (?, ?, ?, ?)
+            """,
+            lambda r: (r["underlying"], r["expiry_date"], r["contracts_json"], r.get("created_at") or datetime.now(timezone.utc).isoformat()),
+        ),
+    }
+    if table not in allowed:
+        raise ValueError(f"Unsupported cache table: {table}")
+    sql, mapper = allowed[table]
+    if rows:
+        with get_conn() as conn:
+            conn.executemany(sql, [mapper(r) for r in rows])
+    return {"table": table, "upserted": len(rows), "db_mode": get_db_mode()}

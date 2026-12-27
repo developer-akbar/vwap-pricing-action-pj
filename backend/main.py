@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import gzip
 import io
 import os
 import tempfile
@@ -32,6 +33,7 @@ from database import (
     get_fyers_config,
     get_latest_backtest_run,
     get_open_live_trades,
+    import_cache_batch,
     import_sqlite_file,
     init_db,
     list_live_trades,
@@ -638,12 +640,14 @@ def admin_db_stats() -> dict[str, Any]:
 
 @app.post("/api/admin/db/import-sqlite")
 async def admin_db_import_sqlite(file: UploadFile = File(...)) -> dict[str, Any]:
-    """Upload a local pj_algo.db SQLite file and upsert its cached tables into the active DB."""
-    if not file.filename or not file.filename.endswith((".db", ".sqlite", ".sqlite3")):
-        raise HTTPException(status_code=400, detail="Please upload a valid .db / .sqlite file.")
+    """Upload a local pj_algo.db (or gzipped .db.gz) SQLite file and upsert its cached tables."""
+    if not file.filename or not file.filename.endswith((".db", ".sqlite", ".sqlite3", ".gz")):
+        raise HTTPException(status_code=400, detail="Please upload a valid .db / .sqlite / .db.gz file.")
     tmp_path = ""
     try:
         content = await file.read()
+        if content[:2] == b"\x1f\x8b" or file.filename.endswith(".gz"):
+            content = gzip.decompress(content)
         with tempfile.NamedTemporaryFile(delete=False, suffix=".db") as tmp:
             tmp.write(content)
             tmp_path = tmp.name
@@ -656,6 +660,20 @@ async def admin_db_import_sqlite(file: UploadFile = File(...)) -> dict[str, Any]
                 os.remove(tmp_path)
             except OSError:
                 pass
+
+
+class DbImportBatchRequest(BaseModel):
+    table: str
+    rows: list[dict[str, Any]]
+
+
+@app.post("/api/admin/db/import-batch")
+def admin_db_import_batch(req: DbImportBatchRequest) -> dict[str, Any]:
+    """Upsert a JSON batch of cached rows into the active DB (chunk-safe for Vercel 4.5MB limit)."""
+    try:
+        return import_cache_batch(req.table, req.rows)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/scanner/status")

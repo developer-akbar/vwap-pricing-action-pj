@@ -180,9 +180,13 @@ All historical Spot, Futures, and Expired F&O option candles, scanned trading da
 
 > **Note:** `vercel.json` (`excludeFiles`) and `.vercelignore` automatically strip heavy unused `fyers-apiv3` transitive packages (`sphinx`, `boto3`, `botocore`, `s3transfer`, `setuptools`), `openpyxl` (falls back to CSV), and local caches so `api/index.py` stays well under Vercel's 225 MB Lambda size limit. `backend/Dockerfile` and `backend/Procfile` are also included if you prefer splitting the backend onto Koyeb (`VITE_API_BASE_URL` + `CORS_ORIGINS`).
 
-### 3. One-Click Cache Upload (`pj_algo.db`)
+### 3. One-Click Cache Upload (`pj_algo.db`) or CLI Sync to Turso
 1. Open the deployed app, enter your `APP_ACCESS_PIN` if prompted, and go to **Fyers & Manual**.
-2. In **Cloud & Local Database Sync (`pj_algo.db`)**, click **Upload `pj_algo.db` Cache** and select your local `backend/pj_algo.db` to restore all cached option days, scanned spot days, and expiries into Turso Cloud in one click.
+2. In **Cloud & Local Database Sync (`pj_algo.db`)**, click **Upload `pj_algo.db` Cache** (automatically gzip-compressed in browser to stay under Vercel's 4.5 MB limit) and select your local `backend/pj_algo.db` to restore all cached option days, scanned spot days, and expiries into Turso Cloud in one click.
+3. Alternatively, sync directly from your terminal:
+   ```bash
+   TURSO_DATABASE_URL="..." TURSO_AUTH_TOKEN="..." python backend/sync_local_to_turso.py
+   ```
 
 ---
 

@@ -99,7 +99,13 @@ export const api = {
 
   importSqliteDb: async (file: File): Promise<DbImportResult> => {
     const form = new FormData();
-    form.append('file', file);
+    if (typeof CompressionStream !== 'undefined' && !file.name.endsWith('.gz')) {
+      const compressedStream = file.stream().pipeThrough(new CompressionStream('gzip'));
+      const compressedBlob = await new Response(compressedStream).blob();
+      form.append('file', compressedBlob, `${file.name}.gz`);
+    } else {
+      form.append('file', file);
+    }
     const res = await fetch(`${API_BASE}/admin/db/import-sqlite`, {
       method: 'POST',
       headers: getAuthHeaders(),

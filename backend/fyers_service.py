@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import calendar
+import tempfile
 import time as time_mod
 from datetime import date, datetime, time, timedelta
 from typing import Any
@@ -86,7 +87,7 @@ def _build_fyers_client(app_id: str, access_token: str):
         client_id=app_id,
         is_async=False,
         token=access_token,
-        log_path="",
+        log_path=tempfile.gettempdir(),
     )
 
 
