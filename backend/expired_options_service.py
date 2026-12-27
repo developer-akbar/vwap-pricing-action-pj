@@ -491,7 +491,7 @@ def backtest_single_expired_contract(
     stop_after_first_win = bool(params.get("stop_after_first_win", True))
     if stop_after_first_win:
         max_trades_day = min(max_trades_day, 2)
-    rr_ratio = float(params.get("rr_ratio", 1.3))
+    rr_ratio = float(params.get("rr_ratio", 1.5))
     book_partial_at_1r = bool(params.get("book_partial_at_1r", False))
     lock_half_r_at_1r = bool(params.get("lock_half_r_at_1r", False))
     if "be_trigger_r" in params:
@@ -1326,7 +1326,7 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
     params.setdefault("end_hour", 11)
     params.setdefault("end_min", 30)
     params.setdefault("max_trades_per_day", 2)
-    params.setdefault("rr_ratio", 1.3)
+    params.setdefault("rr_ratio", 1.5)
     params.setdefault("min_sl_pts", 6.0)
     params.setdefault("max_sl_pts", 21.0)
     params.setdefault("allow_wick_vwap_cut", True)

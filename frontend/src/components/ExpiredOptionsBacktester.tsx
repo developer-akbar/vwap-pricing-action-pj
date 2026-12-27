@@ -129,7 +129,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
   const [allowVwapBounce, setAllowVwapBounce] = useState<boolean>(false);
   const [maxExtendAtr, setMaxExtendAtr] = useState<number>(2.8);
   const [rsiMaxBuy, setRsiMaxBuy] = useState<number>(75);
-  const [rrRatio, setRrRatio] = useState<number>(1.3);
+  const [rrRatio, setRrRatio] = useState<number>(1.5);
   const [minSlPts, setMinSlPts] = useState<number>(6);
   const [maxSlPts, setMaxSlPts] = useState<number>(21);
   const [beTriggerR, setBeTriggerR] = useState<number>(1.0);
