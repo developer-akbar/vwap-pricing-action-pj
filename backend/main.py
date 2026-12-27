@@ -720,12 +720,16 @@ class ScanTradingDaysRequest(BaseModel):
     range_from: str
     range_to: str
     resolution: str = "5"
+    direction_mode: str = "VWAP_MORNING_BO"
+    strike_offset: int = 0
 
 
 class ExpiredBatchBacktestRequest(BaseModel):
     underlying: str = "NSE:NIFTY50-INDEX"
     resolution: str = "5"
     side_mode: str = "V11_GUIDED"
+    plan_mode: str = "PRIME"
+    skip_neutral_days: bool = True
     max_uncached_calls: int | None = None
     days: list[dict[str, Any]]
     params: dict[str, Any] = Field(default_factory=dict)
@@ -739,6 +743,8 @@ def expired_bt_scan_days(req: ScanTradingDaysRequest) -> dict[str, Any]:
             range_from=req.range_from,
             range_to=req.range_to,
             resolution=req.resolution,
+            direction_mode=req.direction_mode,
+            strike_offset=req.strike_offset,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

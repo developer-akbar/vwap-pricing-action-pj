@@ -33,7 +33,7 @@ from database import (
     save_cached_expired_fno,
     save_cached_scanned_days,
 )
-from fyers_service import get_fyers_client_if_connected
+from fyers_service import get_current_nifty_futures_symbol, get_fyers_client_if_connected
 from option_vwap_v4 import _build_spot_bias_lookup
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -472,15 +472,16 @@ def backtest_single_expired_contract(
     params: dict[str, Any],
     spot_lookup: dict[int, tuple[int, int, int, float, float]] | None = None,
     spot_or_map: dict[str, tuple[float, float]] | None = None,
+    breakout_time_map: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Simulate V4 trades on one expired option contract and annotate candles."""
     if df.empty:
         return [], []
 
     start_h = int(params.get("start_hour", 9))
-    start_m = int(params.get("start_min", 20))
-    end_h = int(params.get("end_hour", 12))
-    end_m = int(params.get("end_min", 0))
+    start_m = int(params.get("start_min", 30))
+    end_h = int(params.get("end_hour", 11))
+    end_m = int(params.get("end_min", 30))
     start_t = dt_time(start_h, start_m)
     end_t = dt_time(end_h, end_m)
     eod_t = dt_time(15, 15)
@@ -489,19 +490,21 @@ def backtest_single_expired_contract(
     stop_after_first_win = bool(params.get("stop_after_first_win", True))
     if stop_after_first_win:
         max_trades_day = min(max_trades_day, 2)
-    rr_ratio = float(params.get("rr_ratio", 2.0))
+    rr_ratio = float(params.get("rr_ratio", 1.3))
+    book_partial_at_1r = bool(params.get("book_partial_at_1r", False))
+    lock_half_r_at_1r = bool(params.get("lock_half_r_at_1r", False))
     if "be_trigger_r" in params:
         be_trigger_r = float(params["be_trigger_r"])
     elif "use_breakeven" in params and not bool(params["use_breakeven"]):
         be_trigger_r = 0.0
     else:
-        be_trigger_r = 1.5
+        be_trigger_r = 1.0
     min_sl_pts = float(params.get("min_sl_pts", 6.0))
     max_sl_pts = float(params.get("max_sl_pts", 21.0))
     sl_buffer = float(params.get("sl_buffer", 1.0))
     lot_size = int(params.get("lot_size", 65))
     spot_bias_mode = str(params.get("spot_bias_mode", "Morning Free + V11 HTF"))
-    require_spot_or_breakout = bool(params.get("require_spot_or_breakout", False))
+    require_spot_or_breakout = bool(params.get("require_spot_or_breakout", True))
 
     trades: list[dict[str, Any]] = []
     markers_by_idx: dict[int, dict[str, Any]] = {}
@@ -532,7 +535,11 @@ def backtest_single_expired_contract(
 
                 if lo <= open_pos["sl_price"]:
                     exit_price = open_pos["sl_price"]
-                    exit_reason = "BE HIT" if open_pos["be_locked"] else "SL HIT"
+                    exit_reason = (
+                        "LOCK +0.5R"
+                        if open_pos.get("half_r_locked")
+                        else ("BE HIT" if open_pos["be_locked"] else "SL HIT")
+                    )
                 elif hi >= open_pos["target_price"]:
                     exit_price = open_pos["target_price"]
                     exit_reason = "TP HIT"
@@ -540,7 +547,26 @@ def backtest_single_expired_contract(
                     exit_price = cl
                     exit_reason = "EOD 15:15"
                 elif (
-                    be_trigger_r > 0
+                    book_partial_at_1r
+                    and not open_pos.get("partial_booked")
+                    and hi >= open_pos["entry_price"] + open_pos["risk"]
+                ):
+                    open_pos["partial_booked"] = True
+                    open_pos["be_locked"] = True
+                    open_pos["sl_price"] = round(open_pos["entry_price"] + 1.0, 2)
+                elif (
+                    not book_partial_at_1r
+                    and lock_half_r_at_1r
+                    and not open_pos["be_locked"]
+                    and hi >= open_pos["entry_price"] + open_pos["risk"]
+                ):
+                    open_pos["be_locked"] = True
+                    open_pos["half_r_locked"] = True
+                    open_pos["sl_price"] = round(open_pos["entry_price"] + 0.5 * open_pos["risk"], 2)
+                elif (
+                    not book_partial_at_1r
+                    and not lock_half_r_at_1r
+                    and be_trigger_r > 0
                     and not open_pos["be_locked"]
                     and hi >= open_pos["entry_price"] + be_trigger_r * open_pos["risk"]
                 ):
@@ -548,7 +574,12 @@ def backtest_single_expired_contract(
                     open_pos["sl_price"] = round(open_pos["entry_price"] + 1.0, 2)
 
                 if exit_reason is not None and exit_price is not None:
-                    pts = round(exit_price - open_pos["entry_price"], 2)
+                    rem_pts = exit_price - open_pos["entry_price"]
+                    if open_pos.get("partial_booked"):
+                        pts = round(0.80 * open_pos["risk"] + 0.20 * rem_pts, 2)
+                        exit_reason = f"Partial 1R + {exit_reason}"
+                    else:
+                        pts = round(rem_pts, 2)
                     pnl = round(pts * lot_size, 2)
                     trades.append(
                         {
@@ -586,6 +617,13 @@ def backtest_single_expired_contract(
                 continue
             if t_val < start_t or t_val > end_t:
                 continue
+            if breakout_time_map and date_str in breakout_time_map and breakout_time_map[date_str]:
+                try:
+                    bh, bm = map(int, breakout_time_map[date_str].split(":"))
+                    if t_val < dt_time(bh, bm):
+                        continue
+                except Exception:
+                    pass
             if not bool(row["raw_v4_signal"]):
                 continue
 
@@ -732,6 +770,7 @@ def run_expired_options_backtest(payload: dict[str, Any]) -> dict[str, Any]:
             params=params,
             spot_lookup=spot_lookup,
             spot_or_map=spot_or_map,
+            breakout_time_map=breakout_time_map,
         )
         all_trades.extend(trades_out)
         contract_results.append(
@@ -864,19 +903,30 @@ def fetch_expired_daily_candles_cached(
             save_cached_expired_daily(option_symbol, resolution, trade_date, records)
         return records, False, False
 
-    time.sleep(0.35)
-    resp = fyers.fno_historical_data(
-        {
-            "symbol": option_symbol,
-            "resolution": resolution,
-            "date_format": "1",
-            "range_from": trade_date,
-            "range_to": trade_date,
-            "include_oi": 1,
-            "include_greeks": 1,
-        }
-    )
-    increment_fyers_daily_usage(today_str, 1)
+    # Safe 0.30s throttle (~180-200 reqs/min, comfortably below FYERS Prime 500 reqs/min)
+    # with automatic 3.0s backoff retry on -429 rate-limit responses.
+    resp: Any = None
+    for attempt in range(3):
+        time.sleep(0.30)
+        resp = fyers.fno_historical_data(
+            {
+                "symbol": option_symbol,
+                "resolution": resolution,
+                "date_format": "1",
+                "range_from": trade_date,
+                "range_to": trade_date,
+                "include_oi": 1,
+                "include_greeks": 1,
+            }
+        )
+        increment_fyers_daily_usage(today_str, 1)
+        if isinstance(resp, dict) and (
+            resp.get("code") in (-429, 429) or "rate limit" in str(resp.get("message", "")).lower()
+        ):
+            if attempt < 2:
+                time.sleep(3.0)
+                continue
+        break
 
     if not isinstance(resp, dict):
         raise ValueError(f"Unexpected fno_historical_data response for {option_symbol} ({trade_date}): {resp}")
@@ -944,8 +994,10 @@ def scan_trading_days_v3(
     range_from: str,
     range_to: str,
     resolution: str = "5",
+    direction_mode: str = "VWAP_MORNING_BO",
+    strike_offset: int = 0,
 ) -> dict[str, Any]:
-    """Step 1: Scan Spot 09:15 Open -> ATM Strike + Spot V11 Bias (0 Expired F&O Quota, No history_underlying_symbols)."""
+    """Step 1: Scan Spot Morning VWAP Breakout / V11 Bias -> ATM/ITM/OTM Strike (0 Expired Quota)."""
     fyers = get_fyers_client_if_connected()
     if fyers is None:
         raise ValueError("Fyers API is not connected. Please connect your Fyers token in Fyers & Manual first.")
@@ -965,6 +1017,7 @@ def scan_trading_days_v3(
     start_str = start_dt.strftime("%Y-%m-%d")
     end_str = end_dt.strftime("%Y-%m-%d")
     strike_step = 100 if "SENSEX" in underlying.upper() else 50
+    cache_scope = f"{underlying}|{direction_mode}|{strike_offset}|v3_fut"
     cached_keys = list_cached_expired_daily_keys(resolution)
     cached_by_date_suffix: dict[tuple[str, str], str] = {}
     for sym_c, dt_c in cached_keys:
@@ -976,15 +1029,16 @@ def scan_trading_days_v3(
         for d in day_list:
             d_copy = dict(d)
             dt_s = str(d_copy["date"])
-            atm_i = int(d_copy["atm_strike"])
+            ce_s = int(d_copy.get("ce_strike") or d_copy["atm_strike"])
+            pe_s = int(d_copy.get("pe_strike") or d_copy["atm_strike"])
             exp_s = str(d_copy["expiry_date"])
-            if not d_copy.get("ce_symbol"):
+            if not d_copy.get("ce_symbol") or not d_copy.get("pe_symbol"):
                 c_list = get_cached_expired_contracts(underlying, exp_s)
                 if c_list:
-                    d_copy["ce_symbol"] = _match_strike_symbol(c_list, atm_i, "CE")
-                    d_copy["pe_symbol"] = _match_strike_symbol(c_list, atm_i, "PE")
-            ce_sym = d_copy.get("ce_symbol") or cached_by_date_suffix.get((dt_s, f"{atm_i}CE"))
-            pe_sym = d_copy.get("pe_symbol") or cached_by_date_suffix.get((dt_s, f"{atm_i}PE"))
+                    d_copy["ce_symbol"] = _match_strike_symbol(c_list, ce_s, "CE")
+                    d_copy["pe_symbol"] = _match_strike_symbol(c_list, pe_s, "PE")
+            ce_sym = d_copy.get("ce_symbol") or cached_by_date_suffix.get((dt_s, f"{ce_s}CE"))
+            pe_sym = d_copy.get("pe_symbol") or cached_by_date_suffix.get((dt_s, f"{pe_s}PE"))
             if ce_sym and not d_copy.get("ce_symbol"):
                 d_copy["ce_symbol"] = ce_sym
             if pe_sym and not d_copy.get("pe_symbol"):
@@ -995,7 +1049,7 @@ def scan_trading_days_v3(
         return out
 
     # Check SQLite scanned_spot_days_cache first so repeat 1-year scans are instant
-    cached_days_map = get_cached_scanned_days(underlying, start_str, end_str)
+    cached_days_map = get_cached_scanned_days(cache_scope, start_str, end_str)
     if cached_days_map:
         min_c = min(cached_days_map.keys())
         max_c = max(cached_days_map.keys())
@@ -1008,9 +1062,31 @@ def scan_trading_days_v3(
                 "quota": get_expired_quota_status(),
             }
 
-    # Fetch 5m Spot with 12-day warmup for V11 ATR(14)/15m/30m structure
+    # Fetch 5m Spot (for 09:15 ATM & V11) AND 5m Futures with real volume (0 Expired Quota)
     warmup_start = (start_dt - timedelta(days=12)).strftime("%Y-%m-%d")
     spot_df = _fetch_spot_for_v11(underlying, warmup_start, end_str)
+    nifty_fut_sym = get_current_nifty_futures_symbol()
+    if "SENSEX" in underlying.upper():
+        fut_sym = nifty_fut_sym.replace("NSE:NIFTY", "BSE:SENSEX")
+    else:
+        fut_sym = nifty_fut_sym
+    fut_df = _fetch_spot_for_v11(fut_sym, warmup_start, end_str)
+
+    fut_by_date: dict[str, pd.DataFrame] = {}
+    if not fut_df.empty and (fut_df["volume"] > 0).any():
+        fut_df["date_str"] = fut_df["timestamp"].dt.strftime("%Y-%m-%d")
+        fut_df["time_obj"] = fut_df["timestamp"].dt.time
+        fut_df["time_str"] = fut_df["timestamp"].dt.strftime("%H:%M")
+        fut_df["rng"] = (fut_df["high"] - fut_df["low"]).clip(lower=1e-4)
+        fut_df["eff_vol"] = fut_df["volume"].where(fut_df["volume"] > 0, fut_df["rng"])
+        fut_df["hlc3"] = (fut_df["high"] + fut_df["low"] + fut_df["close"]) / 3.0
+        fut_df["tpv"] = fut_df["hlc3"] * fut_df["eff_vol"]
+        fut_df["fut_vwap"] = (
+            fut_df.groupby("date_str")["tpv"].cumsum()
+            / fut_df.groupby("date_str")["eff_vol"].cumsum()
+        )
+        for fd_str, fg in fut_df.groupby("date_str"):
+            fut_by_date[str(fd_str)] = fg.sort_values("timestamp").reset_index(drop=True)
 
     # Fetch expiries covering [start_dt, end_dt]
     exp_res = fetch_expiry_dates_v3(
@@ -1032,6 +1108,12 @@ def scan_trading_days_v3(
         spot_lookup = _build_spot_bias_lookup(spot_df)
         spot_df["date_str"] = spot_df["timestamp"].dt.strftime("%Y-%m-%d")
         spot_df["time_obj"] = spot_df["timestamp"].dt.time
+        spot_df["time_str"] = spot_df["timestamp"].dt.strftime("%H:%M")
+        # Session-anchored Spot VWAP resetting daily at 09:15 IST (range as volume proxy)
+        spot_df["rng"] = (spot_df["high"] - spot_df["low"]).clip(lower=1e-4)
+        spot_df["hlc3"] = (spot_df["high"] + spot_df["low"] + spot_df["close"]) / 3.0
+        spot_df["tpv"] = spot_df["hlc3"] * spot_df["rng"]
+        spot_df["spot_vwap"] = spot_df.groupby("date_str")["tpv"].cumsum() / spot_df.groupby("date_str")["rng"].cumsum()
         earliest_5m_date = str(spot_df["date_str"].min())
 
         target_days = spot_df[(spot_df["date_str"] >= start_str) & (spot_df["date_str"] <= end_str)]
@@ -1046,47 +1128,119 @@ def scan_trading_days_v3(
             if active_exp is None:
                 continue
 
-            day_df = day_df.sort_values("timestamp")
+            day_df = day_df.sort_values("timestamp").reset_index(drop=True)
             spot_open = round(float(day_df.iloc[0]["open"]), 2)
-            atm_strike = int(round(spot_open / strike_step) * strike_step)
+            breakout_time: str | None = None
+            breakout_spot = spot_open
 
-            ce_symbol = active_sym_map.get((atm_strike, "CE")) if is_active_contract else None
-            pe_symbol = active_sym_map.get((atm_strike, "PE")) if is_active_contract else None
+            if direction_mode == "VWAP_MORNING_BO":
+                # Use real-volume Futures VWAP when available, else fallback to Spot VWAP
+                src_df = fut_by_date.get(str(date_str))
+                vwap_col = "fut_vwap" if src_df is not None else "spot_vwap"
+                if src_df is None:
+                    src_df = day_df
 
-            morning_df = day_df[day_df["time_obj"] <= dt_time(12, 0)]
-            call_votes = 0
-            put_votes = 0
-            last_bias = 0
-            for _, mr in morning_df.iterrows():
-                ts = int(mr["timestamp"].timestamp())
-                s5, s15, s30, _, _ = spot_lookup.get(ts, (0, 0, 0, 0.0, 0.0))
-                htf_bias = 1 if (s15 + s30) > 0 else (-1 if (s15 + s30) < 0 else 0)
-                early_bias = s15 if (s15 != 0 and s15 == s5) else 0
-                b = htf_bias if htf_bias != 0 else early_bias
-                if b == 1:
-                    call_votes += 1
-                elif b == -1:
-                    put_votes += 1
-                if b != 0:
-                    last_bias = b
-
-            if last_bias == 1 and call_votes > put_votes:
-                spot_bias = "CALL"
-            elif last_bias == -1 and put_votes > call_votes:
-                spot_bias = "PUT"
-            elif call_votes >= put_votes + 3:
-                spot_bias = "CALL"
-            elif put_votes >= call_votes + 3:
-                spot_bias = "PUT"
-            else:
                 spot_bias = "NEUTRAL"
+                flips = 0
+                for idx_m in range(len(src_df)):
+                    mr = src_df.iloc[idx_m]
+                    mt = mr["time_obj"]
+                    if mt < dt_time(9, 20):
+                        continue
+                    if mt > dt_time(9, 50):
+                        break
+                    mo = float(mr["open"])
+                    mh = float(mr["high"])
+                    ml = float(mr["low"])
+                    mc = float(mr["close"])
+                    mv = float(mr[vwap_col])
+                    mrng = max(mh - ml, 1e-4)
+                    mbody = abs(mc - mo)
+                    prev_c = float(src_df.iloc[idx_m - 1]["close"]) if idx_m > 0 else mo
+                    prev_v = float(src_df.iloc[idx_m - 1][vwap_col]) if idx_m > 0 else mv
+
+                    if spot_bias == "NEUTRAL":
+                        bull_bo = (mc > mv) and (mc > mo) and (
+                            mo <= mv or ml <= mv or prev_c <= prev_v or mbody >= 0.45 * mrng
+                        )
+                        bear_bo = (mc < mv) and (mc < mo) and (
+                            mo >= mv or mh >= mv or prev_c >= prev_v or mbody >= 0.45 * mrng
+                        )
+                        if bull_bo:
+                            spot_bias = "CALL"
+                            breakout_time = str(mr["time_str"])
+                            breakout_spot = round(mc, 2)
+                        elif bear_bo:
+                            spot_bias = "PUT"
+                            breakout_time = str(mr["time_str"])
+                            breakout_spot = round(mc, 2)
+                    elif spot_bias == "CALL":
+                        # Check for decisive VWAP Rejection Flip (close back below Futures VWAP)
+                        if (mc < mv) and (mc < mo) and (mbody >= 0.40 * mrng):
+                            flips += 1
+                            if flips >= 2:
+                                spot_bias = "NEUTRAL"
+                                break
+                            spot_bias = "PUT"
+                            breakout_time = str(mr["time_str"])
+                            breakout_spot = round(mc, 2)
+                    elif spot_bias == "PUT":
+                        # Check for decisive VWAP Reclaim Flip (close back above Futures VWAP)
+                        if (mc > mv) and (mc > mo) and (mbody >= 0.40 * mrng):
+                            flips += 1
+                            if flips >= 2:
+                                spot_bias = "NEUTRAL"
+                                break
+                            spot_bias = "CALL"
+                            breakout_time = str(mr["time_str"])
+                            breakout_spot = round(mc, 2)
+            else:
+                morning_df = day_df[day_df["time_obj"] <= dt_time(12, 0)]
+                call_votes = 0
+                put_votes = 0
+                last_bias = 0
+                for _, mr in morning_df.iterrows():
+                    ts = int(mr["timestamp"].timestamp())
+                    s5, s15, s30, _, _ = spot_lookup.get(ts, (0, 0, 0, 0.0, 0.0))
+                    htf_bias = 1 if (s15 + s30) > 0 else (-1 if (s15 + s30) < 0 else 0)
+                    early_bias = s15 if (s15 != 0 and s15 == s5) else 0
+                    b = htf_bias if htf_bias != 0 else early_bias
+                    if b == 1:
+                        call_votes += 1
+                    elif b == -1:
+                        put_votes += 1
+                    if b != 0:
+                        last_bias = b
+
+                if last_bias == 1 and call_votes > put_votes:
+                    spot_bias = "CALL"
+                elif last_bias == -1 and put_votes > call_votes:
+                    spot_bias = "PUT"
+                elif call_votes >= put_votes + 3:
+                    spot_bias = "CALL"
+                elif put_votes >= call_votes + 3:
+                    spot_bias = "PUT"
+                else:
+                    spot_bias = "NEUTRAL"
+
+            base_atm = int(round(spot_open / strike_step) * strike_step)
+            ce_strike = base_atm - strike_offset * strike_step
+            pe_strike = base_atm + strike_offset * strike_step
+            atm_strike = ce_strike if spot_bias == "CALL" else (pe_strike if spot_bias == "PUT" else base_atm)
+
+            ce_symbol = active_sym_map.get((ce_strike, "CE")) if is_active_contract else None
+            pe_symbol = active_sym_map.get((pe_strike, "PE")) if is_active_contract else None
 
             days_by_date[str(date_str)] = {
                 "date": str(date_str),
                 "expiry_date": active_exp,
                 "is_active": is_active_contract,
                 "spot_open": spot_open,
+                "breakout_time": breakout_time,
+                "breakout_spot": breakout_spot,
                 "atm_strike": atm_strike,
+                "ce_strike": ce_strike,
+                "pe_strike": pe_strike,
                 "spot_bias": spot_bias,
                 "ce_symbol": ce_symbol,
                 "pe_symbol": pe_symbol,
@@ -1109,13 +1263,19 @@ def scan_trading_days_v3(
                 if active_exp is None:
                     continue
                 spot_open = round(float(dr["open"]), 2)
-                atm_strike = int(round(spot_open / strike_step) * strike_step)
+                base_atm = int(round(spot_open / strike_step) * strike_step)
+                ce_strike = base_atm - strike_offset * strike_step
+                pe_strike = base_atm + strike_offset * strike_step
                 days_by_date[date_str] = {
                     "date": date_str,
                     "expiry_date": active_exp,
                     "is_active": bool(active_exp >= today_str),
                     "spot_open": spot_open,
-                    "atm_strike": atm_strike,
+                    "breakout_time": None,
+                    "breakout_spot": spot_open,
+                    "atm_strike": base_atm,
+                    "ce_strike": ce_strike,
+                    "pe_strike": pe_strike,
                     "spot_bias": "NEUTRAL",
                     "ce_symbol": None,
                     "pe_symbol": None,
@@ -1125,7 +1285,7 @@ def scan_trading_days_v3(
         raise ValueError(f"No Spot trading days found for {underlying} between {start_str} and {end_str}.")
 
     ordered_days = [days_by_date[k] for k in sorted(days_by_date.keys())]
-    save_cached_scanned_days(underlying, ordered_days)
+    save_cached_scanned_days(cache_scope, ordered_days)
 
     return {
         "underlying": underlying,
@@ -1141,25 +1301,35 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
     resolution = str(payload.get("resolution", "5"))
     days = payload.get("days") or []
     side_mode = str(payload.get("side_mode", "V11_GUIDED"))
+    plan_mode = str(payload.get("plan_mode", "PRIME")).upper()
+    skip_neutral_days = bool(payload.get("skip_neutral_days", True))
     max_uncached_calls = payload.get("max_uncached_calls")
     if max_uncached_calls is not None:
         max_uncached_calls = int(max_uncached_calls)
+    elif plan_mode == "STANDARD":
+        max_uncached_calls = 10
     params = dict(payload.get("params") or {})
-    # Enforce updated defaults if not overridden
-    params.setdefault("start_min", 20)
-    params.setdefault("end_hour", 12)
-    params.setdefault("end_min", 0)
-    params.setdefault("rr_ratio", 2.0)
+    # Enforce validated winning C1 preset defaults if not overridden
+    params.setdefault("start_hour", 9)
+    params.setdefault("start_min", 30)
+    params.setdefault("end_hour", 11)
+    params.setdefault("end_min", 30)
+    params.setdefault("rr_ratio", 1.3)
+    params.setdefault("min_sl_pts", 6.0)
     params.setdefault("max_sl_pts", 21.0)
-    params.setdefault("be_trigger_r", 1.5)
+    params.setdefault("allow_wick_vwap_cut", True)
+    params.setdefault("be_trigger_r", 1.0)
+    params.setdefault("book_partial_at_1r", False)
+    params.setdefault("lock_half_r_at_1r", False)
+    params.setdefault("stop_after_first_win", True)
     params.setdefault("spot_bias_mode", "Morning Free + V11 HTF")
-    params.setdefault("require_spot_or_breakout", False)
+    params.setdefault("require_spot_or_breakout", True)
 
     if not days:
         raise ValueError("Select at least one trading day from Step 1 to backtest.")
 
     spot_bias_mode = str(params.get("spot_bias_mode", "Morning Free + V11 HTF"))
-    require_spot_or_breakout = bool(params.get("require_spot_or_breakout", False))
+    require_spot_or_breakout = bool(params.get("require_spot_or_breakout", True))
     spot_lookup: dict[int, tuple[int, int, int, float, float]] | None = None
     spot_or_map: dict[str, tuple[float, float]] | None = None
     if spot_bias_mode != "OFF (Option Chart Only)" or require_spot_or_breakout:
@@ -1189,7 +1359,7 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
                 targets.append((d, str(ce_sym) if ce_sym else None, "CE"))
             elif bias == "PUT":
                 targets.append((d, str(pe_sym) if pe_sym else None, "PE"))
-            else:
+            elif not skip_neutral_days:
                 targets.append((d, str(ce_sym) if ce_sym else None, "CE"))
                 targets.append((d, str(pe_sym) if pe_sym else None, "PE"))
         elif side_mode == "CE_ONLY":
@@ -1207,10 +1377,18 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
     skipped_batch = 0
     active_sym_map_cache: dict[tuple[int, str], str] | None = None
 
+    breakout_time_map = {
+        str(d["date"]): str(d["breakout_time"])
+        for d in days
+        if d.get("breakout_time")
+    }
+
     for d_obj, opt_sym, opt_type in targets:
         trade_date = str(d_obj["date"])
         expiry_date = str(d_obj["expiry_date"])
-        strike = _safe_float(d_obj.get("atm_strike"))
+        strike = _safe_float(
+            d_obj.get("ce_strike") if opt_type == "CE" else d_obj.get("pe_strike")
+        ) or _safe_float(d_obj.get("atm_strike"))
         is_active_contract = bool(d_obj.get("is_active")) or (expiry_date >= _today_ist_str())
 
         if not opt_sym and strike is not None:
@@ -1261,6 +1439,7 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
             params=params,
             spot_lookup=spot_lookup,
             spot_or_map=spot_or_map,
+            breakout_time_map=breakout_time_map,
         )
         all_trades.extend(trades_out)
         contract_results.append(

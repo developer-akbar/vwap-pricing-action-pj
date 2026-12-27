@@ -135,6 +135,8 @@ export const api = {
     range_from: string;
     range_to: string;
     resolution: string;
+    direction_mode?: string;
+    strike_offset?: number;
   }) =>
     request<ScanTradingDaysResponse>('/expired-bt/scan-days', {
       method: 'POST',
@@ -145,6 +147,8 @@ export const api = {
     underlying: string;
     resolution: string;
     side_mode: string;
+    plan_mode?: 'PRIME' | 'STANDARD';
+    skip_neutral_days?: boolean;
     max_uncached_calls: number | null;
     days: ScannedTradingDay[];
     params: Record<string, unknown>;

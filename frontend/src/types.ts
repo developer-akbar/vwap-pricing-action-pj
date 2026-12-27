@@ -337,7 +337,11 @@ export interface ScannedTradingDay {
   expiry_date: string;
   is_active?: boolean;
   spot_open: number;
+  breakout_time?: string | null;
+  breakout_spot?: number;
   atm_strike: number;
+  ce_strike?: number;
+  pe_strike?: number;
   spot_bias: 'CALL' | 'PUT' | 'NEUTRAL';
   ce_symbol: string | null;
   pe_symbol: string | null;

@@ -16,6 +16,7 @@ dist-ssr/
 *.db
 *.sqlite
 *.sqlite3
+backend/backups/
 *.log
 .env
 .env.*

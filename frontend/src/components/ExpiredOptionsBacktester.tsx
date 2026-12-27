@@ -94,6 +94,8 @@ export const ExpiredOptionsBacktester: React.FC = () => {
   const [scannedDays, setScannedDays] = useState<ScannedTradingDay[]>([]);
   const [selectedDates, setSelectedDates] = useState<Record<string, boolean>>({});
   const [sideMode, setSideMode] = useState<SideMode>('V11_GUIDED');
+  const [planMode, setPlanMode] = useState<'PRIME' | 'STANDARD'>('PRIME');
+  const [skipNeutralDays, setSkipNeutralDays] = useState<boolean>(true);
 
   const [quota, setQuota] = useState<ExpiredQuota | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -106,25 +108,30 @@ export const ExpiredOptionsBacktester: React.FC = () => {
   const [showRefEma, setShowRefEma] = useState<boolean>(false);
   const [chartWindow, setChartWindow] = useState<'FULL' | 'MORNING'>('FULL');
 
-  // Pine Script V4 Parameters (with 12:00 PM new-entry cutoff & Spot V11 Bias default)
+  const [directionMode, setDirectionMode] = useState<'VWAP_MORNING_BO' | 'V11_MORNING'>('VWAP_MORNING_BO');
+  const [strikeOffset, setStrikeOffset] = useState<number>(0);
+
+  // Pine Script V4 Parameters (validated winning C1 preset defaults)
   const [spotBiasMode, setSpotBiasMode] = useState<'OFF (Option Chart Only)' | 'Morning Free + V11 HTF' | 'Strict V11 Spot Bias'>('Morning Free + V11 HTF');
   const [startHour, setStartHour] = useState<number>(9);
-  const [startMin, setStartMin] = useState<number>(20);
-  const [endHour, setEndHour] = useState<number>(12);
-  const [endMin, setEndMin] = useState<number>(0);
+  const [startMin, setStartMin] = useState<number>(30);
+  const [endHour, setEndHour] = useState<number>(11);
+  const [endMin, setEndMin] = useState<number>(30);
   const [maxTradesPerDay, setMaxTradesPerDay] = useState<number>(3);
   const [stopAfterFirstWin, setStopAfterFirstWin] = useState<boolean>(true);
-  const [requireSpotOrBreakout, setRequireSpotOrBreakout] = useState<boolean>(false);
+  const [requireSpotOrBreakout, setRequireSpotOrBreakout] = useState<boolean>(true);
+  const [bookPartialAt1R, setBookPartialAt1R] = useState<boolean>(false);
+  const [lockHalfRAt1R, setLockHalfRAt1R] = useState<boolean>(false);
   const [vwapBodyPct, setVwapBodyPct] = useState<number>(0.35);
   const [closeTopPct, setCloseTopPct] = useState<number>(0.35);
   const [allowWickCut, setAllowWickCut] = useState<boolean>(true);
   const [allowVwapBounce, setAllowVwapBounce] = useState<boolean>(false);
   const [maxExtendAtr, setMaxExtendAtr] = useState<number>(2.8);
   const [rsiMaxBuy, setRsiMaxBuy] = useState<number>(75);
-  const [rrRatio, setRrRatio] = useState<number>(2.0);
+  const [rrRatio, setRrRatio] = useState<number>(1.3);
   const [minSlPts, setMinSlPts] = useState<number>(6);
   const [maxSlPts, setMaxSlPts] = useState<number>(21);
-  const [beTriggerR, setBeTriggerR] = useState<number>(1.2);
+  const [beTriggerR, setBeTriggerR] = useState<number>(1.0);
   const [lotSize, setLotSize] = useState<number>(65);
 
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
@@ -150,6 +157,8 @@ export const ExpiredOptionsBacktester: React.FC = () => {
         range_from: fromDate,
         range_to: toDate,
         resolution,
+        direction_mode: directionMode,
+        strike_offset: strikeOffset,
       });
       setScannedDays(res.days);
       setQuota(res.quota);
@@ -195,11 +204,13 @@ export const ExpiredOptionsBacktester: React.FC = () => {
       const wantCe =
         sideMode === 'BOTH' ||
         sideMode === 'CE_ONLY' ||
-        (sideMode === 'V11_GUIDED' && (d.spot_bias === 'CALL' || d.spot_bias === 'NEUTRAL'));
+        (sideMode === 'V11_GUIDED' &&
+          (d.spot_bias === 'CALL' || (!skipNeutralDays && d.spot_bias === 'NEUTRAL')));
       const wantPe =
         sideMode === 'BOTH' ||
         sideMode === 'PE_ONLY' ||
-        (sideMode === 'V11_GUIDED' && (d.spot_bias === 'PUT' || d.spot_bias === 'NEUTRAL'));
+        (sideMode === 'V11_GUIDED' &&
+          (d.spot_bias === 'PUT' || (!skipNeutralDays && d.spot_bias === 'NEUTRAL')));
 
       if (wantCe) {
         totalTargets += 1;
@@ -211,7 +222,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
       }
     }
     return { totalTargets, uncachedCalls };
-  }, [selectedDayObjects, sideMode]);
+  }, [selectedDayObjects, sideMode, skipNeutralDays]);
 
   const runBatch = async (maxUncached: number | null) => {
     if (selectedDayObjects.length === 0) {
@@ -225,6 +236,8 @@ export const ExpiredOptionsBacktester: React.FC = () => {
         underlying,
         resolution,
         side_mode: sideMode,
+        plan_mode: planMode,
+        skip_neutral_days: skipNeutralDays,
         max_uncached_calls: maxUncached,
         days: selectedDayObjects,
         params: {
@@ -236,6 +249,8 @@ export const ExpiredOptionsBacktester: React.FC = () => {
           max_trades_per_day: maxTradesPerDay,
           stop_after_first_win: stopAfterFirstWin,
           require_spot_or_breakout: requireSpotOrBreakout,
+          book_partial_at_1r: bookPartialAt1R,
+          lock_half_r_at_1r: lockHalfRAt1R,
           vwap_body_pct: vwapBodyPct,
           close_top_pct: closeTopPct,
           allow_wick_vwap_cut: allowWickCut,
@@ -484,11 +499,13 @@ export const ExpiredOptionsBacktester: React.FC = () => {
     const wantCe =
       sideMode === 'BOTH' ||
       sideMode === 'CE_ONLY' ||
-      (sideMode === 'V11_GUIDED' && (d.spot_bias === 'CALL' || d.spot_bias === 'NEUTRAL'));
+      (sideMode === 'V11_GUIDED' &&
+        (d.spot_bias === 'CALL' || (!skipNeutralDays && d.spot_bias === 'NEUTRAL')));
     const wantPe =
       sideMode === 'BOTH' ||
       sideMode === 'PE_ONLY' ||
-      (sideMode === 'V11_GUIDED' && (d.spot_bias === 'PUT' || d.spot_bias === 'NEUTRAL'));
+      (sideMode === 'V11_GUIDED' &&
+        (d.spot_bias === 'PUT' || (!skipNeutralDays && d.spot_bias === 'NEUTRAL')));
     const ceReady = !wantCe || d.ce_cached || !!d.is_active;
     const peReady = !wantPe || d.pe_cached || !!d.is_active;
     return ceReady && peReady;
@@ -541,20 +558,50 @@ export const ExpiredOptionsBacktester: React.FC = () => {
           </div>
         </div>
 
-        {quota && (
-          <div
-            className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium ${quota.warning
-                ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
-                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex rounded-lg border border-gray-700 bg-[#0B0F19] p-0.5 text-xs">
+            <button
+              onClick={() => setPlanMode('PRIME')}
+              className={`rounded-md px-3 py-1 font-semibold transition ${
+                planMode === 'PRIME' ? 'bg-emerald-500 text-gray-950' : 'text-gray-400 hover:text-gray-200'
               }`}
-          >
-            {quota.warning && <AlertTriangle className="h-4 w-4" />}
-            <span>
-              FYERS Expired API Today: <strong>{quota.used} / {quota.limit}</strong> uncached requests
-              {quota.warning ? ' (Approaching Standard 10/day limit)' : ''}
-            </span>
+            >
+              FYERS Prime (Unlimited)
+            </button>
+            <button
+              onClick={() => setPlanMode('STANDARD')}
+              className={`rounded-md px-3 py-1 font-semibold transition ${
+                planMode === 'STANDARD' ? 'bg-amber-500 text-gray-950' : 'text-gray-400 hover:text-gray-200'
+              }`}
+            >
+              Standard (10/day)
+            </button>
           </div>
-        )}
+
+          {quota && (
+            <div
+              className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                planMode === 'PRIME'
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                  : quota.warning
+                    ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                    : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+              }`}
+            >
+              {planMode === 'STANDARD' && quota.warning && <AlertTriangle className="h-4 w-4" />}
+              {planMode === 'PRIME' ? (
+                <span>
+                  FYERS Prime Active (500/min • 5L/day • 0.30s throttle) • Used today: <strong>{quota.used}</strong>
+                </span>
+              ) : (
+                <span>
+                  FYERS Expired API Today: <strong>{quota.used} / {quota.limit}</strong> uncached requests
+                  {quota.warning ? ' (Approaching Standard 10/day limit)' : ''}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Step 1: Spot Scan Controls */}
@@ -625,6 +672,29 @@ export const ExpiredOptionsBacktester: React.FC = () => {
               <option value="5">5 min (Default)</option>
               <option value="15">15 min</option>
               <option value="1D">1 Day</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Direction Mode</label>
+            <select
+              value={directionMode}
+              onChange={(e) => setDirectionMode(e.target.value as 'VWAP_MORNING_BO' | 'V11_MORNING')}
+              className="rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-xs text-amber-300 font-semibold"
+            >
+              <option value="VWAP_MORNING_BO">Morning Spot VWAP BO (09:15–09:50)</option>
+              <option value="V11_MORNING">Spot V11 Bias (09:15–12:00)</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Strike Offset</label>
+            <select
+              value={strikeOffset}
+              onChange={(e) => setStrikeOffset(Number(e.target.value))}
+              className="rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-xs text-gray-100"
+            >
+              <option value={0}>ATM (0)</option>
+              <option value={1}>1-Strike ITM (+50 / +100)</option>
+              <option value={-1}>1-Strike OTM</option>
             </select>
           </div>
           <button
@@ -703,8 +773,9 @@ export const ExpiredOptionsBacktester: React.FC = () => {
                     <th className="px-3 py-2">Date</th>
                     <th className="px-3 py-2">Active Expiry</th>
                     <th className="px-3 py-2 text-right">Spot 9:15 Open</th>
-                    <th className="px-3 py-2 text-right">ATM Strike</th>
-                    <th className="px-3 py-2">Spot V11 Bias (09:15–12:00)</th>
+                    <th className="px-3 py-2">Breakout</th>
+                    <th className="px-3 py-2 text-right">Strike</th>
+                    <th className="px-3 py-2">Morning Bias</th>
                     <th className="px-3 py-2">CE Cache</th>
                     <th className="px-3 py-2">PE Cache</th>
                   </tr>
@@ -726,6 +797,9 @@ export const ExpiredOptionsBacktester: React.FC = () => {
                       <td className="px-3 py-1.5 font-mono text-gray-400">{d.expiry_date}</td>
                       <td className="px-3 py-1.5 text-right font-mono text-gray-200">
                         {d.spot_open.toFixed(2)}
+                      </td>
+                      <td className="px-3 py-1.5 font-mono text-[11px] text-cyan-300">
+                        {d.breakout_time ? `${d.breakout_time} @ ${d.breakout_spot?.toFixed(1)}` : '—'}
                       </td>
                       <td className="px-3 py-1.5 text-right font-mono font-bold text-amber-300">
                         {d.atm_strike}
@@ -800,6 +874,16 @@ export const ExpiredOptionsBacktester: React.FC = () => {
             </select>
           </div>
 
+          <label className="flex items-center gap-1.5 rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-xs font-medium text-amber-300">
+            <input
+              type="checkbox"
+              checked={skipNeutralDays}
+              onChange={(e) => setSkipNeutralDays(e.target.checked)}
+              className="accent-amber-500"
+            />
+            Skip NEUTRAL Days
+          </label>
+
           <div className="rounded-lg border border-gray-800 bg-[#0B0F19] px-3 py-2 text-xs">
             <span className="text-gray-400">Selected: </span>
             <strong className="text-white">{selectedDayObjects.length} days</strong>
@@ -808,7 +892,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
             <strong className="text-white">{uncachedCallStats.totalTargets}</strong>
             <span className="mx-2 text-gray-600">|</span>
             <span className="text-gray-400">Uncached API Calls Needed: </span>
-            <strong className={uncachedCallStats.uncachedCalls > 10 ? 'text-amber-400' : 'text-emerald-400'}>
+            <strong className={planMode === 'STANDARD' && uncachedCallStats.uncachedCalls > 10 ? 'text-amber-400' : 'text-emerald-400'}>
               {uncachedCallStats.uncachedCalls}
             </strong>
           </div>
@@ -816,12 +900,12 @@ export const ExpiredOptionsBacktester: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => runBatch(10)}
+            onClick={() => runBatch(planMode === 'PRIME' ? 50 : 10)}
             disabled={running || selectedDayObjects.length === 0}
             className="inline-flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-bold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
           >
             <Layers className="h-4 w-4" />
-            {running ? 'Running...' : 'Run Next Batch (Max 10 Uncached)'}
+            {running ? 'Running...' : `Run Next Batch (Max ${planMode === 'PRIME' ? 50 : 10} Uncached)`}
           </button>
           <button
             onClick={() => runBatch(null)}
@@ -858,14 +942,14 @@ export const ExpiredOptionsBacktester: React.FC = () => {
             <label className="mb-1 block text-[11px] text-gray-400">Start (HH:MM)</label>
             <div className="flex gap-1">
               <input type="number" min={9} max={14} value={startHour} onChange={(e) => setStartHour(Number(e.target.value))} className="w-1/2 rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
-              <input type="number" min={0} max={55} step={5} value={startMin} onChange={(e) => setStartMin(Number(e.target.value))} className="w-1/2 rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
+              <input type="number" min={0} max={59} value={startMin} onChange={(e) => setStartMin(Number(e.target.value))} className="w-1/2 rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
             </div>
           </div>
           <div>
             <label className="mb-1 block text-[11px] text-gray-400">Cutoff (HH:MM)</label>
             <div className="flex gap-1">
               <input type="number" min={10} max={15} value={endHour} onChange={(e) => setEndHour(Number(e.target.value))} className="w-1/2 rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
-              <input type="number" min={0} max={55} step={5} value={endMin} onChange={(e) => setEndMin(Number(e.target.value))} className="w-1/2 rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
+              <input type="number" min={0} max={59} value={endMin} onChange={(e) => setEndMin(Number(e.target.value))} className="w-1/2 rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
             </div>
           </div>
           <div>
@@ -890,7 +974,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
           </div>
           <div>
             <label className="mb-1 block text-[11px] text-gray-400">R:R Ratio</label>
-            <input type="number" step={0.25} min={1} max={5} value={rrRatio} onChange={(e) => setRrRatio(Number(e.target.value))} className="w-full rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
+            <input type="number" step={0.1} min={1} max={5} value={rrRatio} onChange={(e) => setRrRatio(Number(e.target.value))} className="w-full rounded border border-gray-700 bg-[#0B0F19] px-2 py-1.5 text-xs text-gray-100" />
           </div>
           <div>
             <label className="mb-1 block text-[11px] text-gray-400">Min / Max SL</label>
@@ -924,6 +1008,14 @@ export const ExpiredOptionsBacktester: React.FC = () => {
                 <option value={1.2}>+1.2R</option>
                 <option value={1.5}>+1.5R</option>
               </select>
+            </label>
+            <label className="flex items-center gap-1.5 text-cyan-300 font-medium">
+              <input type="checkbox" checked={bookPartialAt1R} onChange={(e) => setBookPartialAt1R(e.target.checked)} className="accent-cyan-500" />
+              Book 80% @ +1.0R (Trail 20%)
+            </label>
+            <label className="flex items-center gap-1.5 text-emerald-300 font-medium">
+              <input type="checkbox" checked={lockHalfRAt1R} onChange={(e) => setLockHalfRAt1R(e.target.checked)} className="accent-emerald-500" />
+              1-Lot Profit Lock (+0.5R @ +1.0R)
             </label>
             <label className="flex items-center gap-1.5 text-amber-300 font-medium">
               <input type="checkbox" checked={stopAfterFirstWin} onChange={(e) => setStopAfterFirstWin(e.target.checked)} className="accent-amber-500" />
