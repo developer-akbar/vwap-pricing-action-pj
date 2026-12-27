@@ -866,7 +866,11 @@ export const ExpiredOptionsBacktester: React.FC = () => {
                         />
                       </td>
                       <td className="px-3 py-1.5 font-mono text-gray-200">{d.date}</td>
-                      <td className="px-3 py-1.5 font-mono text-gray-400">{d.expiry_date}</td>
+                      <td className="px-3 py-1.5 font-mono text-gray-300" title={d.expiry_date}>
+                        <span className="rounded bg-gray-800/80 px-1.5 py-0.5 text-[11px] font-semibold text-cyan-300">
+                          {formatTradingViewExpiry(underlying, d.expiry_date)}
+                        </span>
+                      </td>
                       <td className="px-3 py-1.5 text-right font-mono text-gray-200">
                         {d.spot_open.toFixed(2)}
                       </td>

@@ -154,6 +154,18 @@ export const DashboardBacktest: React.FC<Props> = ({
 
   return (
     <div className="space-y-5">
+      {/* Synthetic Preview Info Banner */}
+      <div className="flex items-center gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+          PREVIEW
+        </span>
+        <span>
+          Simulated Synthetic Futures/Option Preview — For real historical NSE/BSE option contracts and live{' '}
+          <strong className="text-white">V5</strong> accuracy (<strong className="text-emerald-300">66.84% WR</strong>),
+          use the <strong className="text-cyan-300">Expired Options</strong> tab.
+        </span>
+      </div>
+
       {/* Top Control Bar */}
       <div className="rounded-xl border border-gray-800 bg-[#111827] p-4 shadow-lg">
         <div className="flex flex-wrap items-end gap-3">
@@ -238,7 +250,7 @@ export const DashboardBacktest: React.FC<Props> = ({
               type="date"
               value={params.start_date ?? ''}
               onChange={(e) => onParamsChange({ ...params, start_date: e.target.value || null })}
-              className="w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-gray-100 focus:border-emerald-500 focus:outline-none"
+              className="w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-gray-100 [color-scheme:dark] focus:border-emerald-500 focus:outline-none"
             />
           </div>
           <div className="min-w-[140px]">
@@ -247,7 +259,7 @@ export const DashboardBacktest: React.FC<Props> = ({
               type="date"
               value={params.end_date ?? ''}
               onChange={(e) => onParamsChange({ ...params, end_date: e.target.value || null })}
-              className="w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-gray-100 focus:border-emerald-500 focus:outline-none"
+              className="w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm text-gray-100 [color-scheme:dark] focus:border-emerald-500 focus:outline-none"
             />
           </div>
 
@@ -262,7 +274,9 @@ export const DashboardBacktest: React.FC<Props> = ({
                 ? progress
                   ? `Running... ${progress.percent}% (${progress.message})`
                   : 'Running...'
-                : 'Run 1-Year Backtest'}
+                : params.start_date || params.end_date
+                  ? 'Run Custom Backtest'
+                  : 'Run 1-Year Backtest'}
             </button>
             <a
               href={api.exportXlsxUrl}

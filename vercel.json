@@ -2,6 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "buildCommand": "cd frontend && npm install && npm run build",
   "outputDirectory": "frontend/dist",
+  "regions": ["bom1"],
   "functions": {
     "api/index.py": {
       "excludeFiles": "{frontend/**,*.pine,*.txt,*.csv,*.md,backend/backups/**,backend/*.db,backend/*.log,**/sphinx/**,**/boto3/**,**/botocore/**,**/s3transfer/**,**/setuptools/**,**/pandas/tests/**,**/numpy/tests/**,**/tests/**,**/__pycache__/**}"
