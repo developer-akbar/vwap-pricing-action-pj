@@ -72,14 +72,14 @@ export const api = {
   testFyersConnection: () =>
     request<{ connected: boolean; profile_name?: string; message: string }>('/fyers/test'),
 
-  getScannerStatus: (underlying: string, maxTradesPerDay = 1) =>
+  getScannerStatus: (underlying: string, maxTradesPerDay = 2, stopAfterFirstWin = true) =>
     request<ScannerStatus>(
-      `/scanner/status?underlying=${encodeURIComponent(underlying)}&max_trades_per_day=${maxTradesPerDay}`
+      `/scanner/status?underlying=${encodeURIComponent(underlying)}&max_trades_per_day=${maxTradesPerDay}&stop_after_first_win=${stopAfterFirstWin}`
     ),
 
-  tickScanner: (underlying: string, maxTradesPerDay = 1) =>
+  tickScanner: (underlying: string, maxTradesPerDay = 2, stopAfterFirstWin = true) =>
     request<ScannerStatus>(
-      `/scanner/tick?underlying=${encodeURIComponent(underlying)}&max_trades_per_day=${maxTradesPerDay}`,
+      `/scanner/tick?underlying=${encodeURIComponent(underlying)}&max_trades_per_day=${maxTradesPerDay}&stop_after_first_win=${stopAfterFirstWin}`,
       {
         method: 'POST',
       }

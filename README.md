@@ -41,8 +41,8 @@ vwap-pricing-action-pj/
 | :--- | :--- |
 | **Backtest Lab** (`DashboardBacktest.tsx`) | Runs underlying Futures/Spot & ATM option backtests, equity curve, KPI summary, and sortable trade log. |
 | **Chart Inspector** (`ChartInspector.tsx`) | Interactive TradingView Lightweight Charts 5-minute IST candlestick viewer with VWAP, 13/50/200 EMA, Stochastic (14, 3, 3), and Entry/SL/Target markers. |
-| **Expired Options Backtester** (`ExpiredOptionsBacktester.tsx`) | 2-step workflow: (1) Scan trading days (`0` Expired API quota) using Futures/Spot VWAP bias & auto-ATM strike mapping; (2) Download, cache, and backtest real expired weekly/monthly option contracts via FYERS Expired F&O APIs with interactive chart inspection and CSV exports (`tv_expiry` / `tv_symbol` + FYERS symbols). |
-| **Live Scanner** (`LiveScanner.tsx`) | Auto-polling (`5s`) live market monitor (`09:15–15:30 IST`) with Spot/Futures LTP, real-volume VWAP, Stochastic `%K/%D`, and Paper/Live execution controls. |
+| **Expired Options Backtester** (`ExpiredOptionsBacktester.tsx`) | 2-step workflow: (1) Scan trading days (`0` Expired API quota) using Futures/Spot VWAP bias & auto-ATM strike mapping; (2) Download, cache, and backtest real expired weekly/monthly option contracts via FYERS Expired F&O APIs with interactive chart inspection, Cumulative Equity Curve, Monthly Net P&L Breakdown, and CSV exports (`tv_expiry` / `tv_symbol` + FYERS symbols). |
+| **Live Scanner (`V5` Co-Pilot)** (`LiveScanner.tsx`) | Auto-polling (`5s`) real-time two-chart `V5` Co-Pilot (`09:15–15:30 IST`): Morning Futures VWAP BIAS card (`09:20–09:50 IST`, auto-ATM strike + one-click TV/FYERS symbol copy), Live `V5` Option Entry Scanner (`09:19–11:30 IST`) with Web Audio beep + visual alert banner, `Entry / SL [6,21] / +1R BE / 1.3R TP` + 1-lot ₹ Risk/Reward, and `Max 2 Trades / Stop After 1st Win` discipline tracker. |
 | **Fyers & Manual** (`FyersSetupManual.tsx`) | Configure FYERS `App ID`, `Secret Key`, and `Redirect URI`, generate the daily OAuth access token, and review strategy rules. |
 
 ---
@@ -178,3 +178,4 @@ All historical Spot, Futures, and Expired F&O option candles, scanned trading da
   - Validated 1-lot (`65` qty) configuration: **`66.84%` Win Rate**, **`+1,277.98 pts`** (`+₹83,068.70` gross P&L), **`₹6,554.60` Max Drawdown**, and **`2.23` Profit Factor**.
   - Added `PJ_Option_VWAP_V11_Buyer_V5.pine` matching the validated 1-lot defaults (`rrRatio = 1.3`, `maxSlPts = 21.0`, `09:19–11:30 IST`, `stopAfterFirstWin = true`) while preserving `V4`.
   - Added TradingView-formatted `tv_expiry` / `tv_symbol` columns and one-click symbol copy in the Trade Log and CSV exports.
+  - Upgraded **Live Scanner** into a real-time `V5` Co-Pilot (Morning Futures VWAP BIAS card, live Option `V5` entry scanner with audio beep + visual alert, `Max 2 / Stop After 1st Win` discipline tracker) and added **Cumulative Equity Curve** & **Monthly Net P&L Breakdown** charts to **Expired Options Backtester**.

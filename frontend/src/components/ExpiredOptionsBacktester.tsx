@@ -524,6 +524,70 @@ export const ExpiredOptionsBacktester: React.FC = () => {
     [scannedDays, sideMode]
   );
 
+  // Cumulative Equity Curve & Monthly Net P&L Breakdown from result.trades
+  const { equitySvg, monthlyPnl, maxMonthlyAbs } = useMemo(() => {
+    const trades = result?.trades ?? [];
+    if (trades.length === 0) {
+      return { equitySvg: null, monthlyPnl: [] as { month: string; pnl: number }[], maxMonthlyAbs: 1 };
+    }
+    const sorted = [...trades].sort((a, b) =>
+      `${a.date} ${a.entry_time}`.localeCompare(`${b.date} ${b.entry_time}`)
+    );
+    const startCap = 100000;
+    let running = startCap;
+    const pts: { date: string; equity: number }[] = [{ date: sorted[0].date, equity: startCap }];
+    const monthMap = new Map<string, number>();
+
+    for (const t of sorted) {
+      const p = Number(t.pnl || 0);
+      running += p;
+      pts.push({ date: t.date, equity: Math.round(running * 100) / 100 });
+      const ym = String(t.date || '').slice(0, 7);
+      if (ym) monthMap.set(ym, (monthMap.get(ym) ?? 0) + p);
+    }
+
+    const w = 680;
+    const h = 210;
+    const padX = 12;
+    const padY = 16;
+    const vals = pts.map((p) => p.equity);
+    const minV = Math.min(...vals);
+    const maxV = Math.max(...vals);
+    const range = Math.max(maxV - minV, 1);
+    const coords = pts.map((p, idx) => {
+      const x = padX + (idx / Math.max(pts.length - 1, 1)) * (w - padX * 2);
+      const y = h - padY - ((p.equity - minV) / range) * (h - padY * 2);
+      return { x, y };
+    });
+    const linePath = coords
+      .map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
+      .join(' ');
+    const areaPath = `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${h - padY} L ${coords[0].x.toFixed(1)} ${h - padY} Z`;
+    const isPositive = pts[pts.length - 1].equity >= pts[0].equity;
+
+    const monthlyArr = Array.from(monthMap.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([month, pnl]) => ({ month, pnl: Math.round(pnl * 100) / 100 }));
+    const maxAbs = Math.max(1, ...monthlyArr.map((m) => Math.abs(m.pnl)));
+
+    return {
+      equitySvg: {
+        w,
+        h,
+        linePath,
+        areaPath,
+        minV,
+        maxV,
+        endEquity: pts[pts.length - 1].equity,
+        isPositive,
+        firstDate: pts[0].date,
+        lastDate: pts[pts.length - 1].date,
+      },
+      monthlyPnl: monthlyArr,
+      maxMonthlyAbs: maxAbs,
+    };
+  }, [result]);
+
   const selectAllCached = () => {
     const next: Record<string, boolean> = {};
     for (const d of scannedDays) next[d.date] = isDayZeroQuota(d);
@@ -1116,6 +1180,86 @@ export const ExpiredOptionsBacktester: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* Cumulative Equity Curve & Monthly Net P&L Breakdown */}
+          {equitySvg && (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              <div className="rounded-xl border border-gray-800 bg-[#111827] p-4 lg:col-span-7">
+                <div className="mb-3 flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-semibold text-gray-100">Cumulative Equity Curve</h3>
+                    <p className="text-xs text-gray-400">
+                      Account growth from ₹1,00,000 base across {result.summary.total_trades} real option trades
+                    </p>
+                  </div>
+                  <div className="text-right font-mono text-xs">
+                    <div className="text-gray-400">Ending Equity</div>
+                    <div className={`font-bold ${equitySvg.isPositive ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      ₹{equitySvg.endEquity.toLocaleString('en-IN')}
+                    </div>
+                  </div>
+                </div>
+                <svg viewBox={`0 0 ${equitySvg.w} ${equitySvg.h}`} className="h-52 w-full overflow-visible">
+                  <defs>
+                    <linearGradient id="expEqGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop
+                        offset="0%"
+                        stopColor={equitySvg.isPositive ? '#10B981' : '#F43F5E'}
+                        stopOpacity="0.35"
+                      />
+                      <stop
+                        offset="100%"
+                        stopColor={equitySvg.isPositive ? '#10B981' : '#F43F5E'}
+                        stopOpacity="0.0"
+                      />
+                    </linearGradient>
+                  </defs>
+                  <path d={equitySvg.areaPath} fill="url(#expEqGrad)" />
+                  <path
+                    d={equitySvg.linePath}
+                    fill="none"
+                    stroke={equitySvg.isPositive ? '#10B981' : '#F43F5E'}
+                    strokeWidth="2.2"
+                  />
+                </svg>
+                <div className="mt-1 flex justify-between text-[11px] text-gray-500">
+                  <span>{equitySvg.firstDate}</span>
+                  <span>
+                    Min: ₹{equitySvg.minV.toLocaleString('en-IN')} • Max: ₹{equitySvg.maxV.toLocaleString('en-IN')}
+                  </span>
+                  <span>{equitySvg.lastDate}</span>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-gray-800 bg-[#111827] p-4 lg:col-span-5">
+                <div className="mb-3">
+                  <h3 className="text-sm font-semibold text-gray-100">Monthly Net P&amp;L Breakdown</h3>
+                  <p className="text-xs text-gray-400">Realized option P&amp;L per month (Lot {lotSize})</p>
+                </div>
+                <div className="flex h-52 items-end gap-2 pt-4">
+                  {monthlyPnl.map((m) => {
+                    const pct = Math.max(8, Math.round((Math.abs(m.pnl) / maxMonthlyAbs) * 100));
+                    const isPos = m.pnl >= 0;
+                    return (
+                      <div key={m.month} className="group flex h-full flex-1 flex-col items-center justify-end">
+                        <div className="mb-1 text-[10px] font-mono text-gray-300 opacity-0 transition group-hover:opacity-100">
+                          {isPos ? '+' : ''}₹{Math.round(m.pnl).toLocaleString('en-IN')}
+                        </div>
+                        <div
+                          style={{ height: `${pct}%` }}
+                          className={`w-full max-w-[34px] rounded-t transition ${
+                            isPos ? 'bg-emerald-500/80 hover:bg-emerald-400' : 'bg-rose-500/80 hover:bg-rose-400'
+                          }`}
+                          title={`${m.month}: ₹${m.pnl.toLocaleString('en-IN')}`}
+                        />
+                        <div className="mt-1.5 text-[10px] text-gray-400">{m.month.slice(2)}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Setup Breakdown Metrics */}
           {result.setup_breakdown && result.setup_breakdown.length > 0 && (

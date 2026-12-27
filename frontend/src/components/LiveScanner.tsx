@@ -1,18 +1,48 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertOctagon,
   BarChart2,
+  Bell,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   RefreshCw,
   ShieldAlert,
   TrendingDown,
   TrendingUp,
+  Volume2,
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
 import type { ScannerStatus, TradeMode, UnderlyingSymbol } from '../types';
+
+interface Props {
+  underlying: UnderlyingSymbol;
+  mode: TradeMode;
+}
+
+function playSignalBeep() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, ctx.currentTime);
+    osc.frequency.setValueAtTime(1174.66, ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.18, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.45);
+  } catch {
+    // Ignore autoplay restriction errors
+  }
+}
 
 interface Props {
   underlying: UnderlyingSymbol;
@@ -32,18 +62,33 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
   const [status, setStatus] = useState<ScannerStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const [maxTradesPerDay, setMaxTradesPerDay] = useState<number>(1);
+  const [maxTradesPerDay, setMaxTradesPerDay] = useState<number>(2);
+  const [stopAfterFirstWin, setStopAfterFirstWin] = useState<boolean>(true);
+  const [audioAlert, setAudioAlert] = useState<boolean>(true);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [countdown, setCountdown] = useState(getNext5MinCountdown());
+  const prevSignalRef = useRef<boolean>(false);
 
   const fetchStatus = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await api.getScannerStatus(underlying, maxTradesPerDay);
+      const data = await api.getScannerStatus(underlying, maxTradesPerDay, stopAfterFirstWin);
       setStatus(data);
+      const sigActive = Boolean(data.v5_copilot?.v5_signal_active);
+      if (sigActive && !prevSignalRef.current && audioAlert) {
+        playSignalBeep();
+      }
+      prevSignalRef.current = sigActive;
     } finally {
       setLoading(false);
     }
-  }, [underlying, maxTradesPerDay]);
+  }, [underlying, maxTradesPerDay, stopAfterFirstWin, audioAlert]);
+
+  const handleCopy = (key: string, text: string) => {
+    navigator.clipboard?.writeText(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1500);
+  };
 
   useEffect(() => {
     fetchStatus();
@@ -107,6 +152,30 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
             </select>
           </div>
 
+          {/* Stop After 1st Win & Audio Alert */}
+          <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-xs">
+            <input
+              type="checkbox"
+              checked={stopAfterFirstWin}
+              onChange={(e) => setStopAfterFirstWin(e.target.checked)}
+              className="h-3.5 w-3.5 accent-emerald-500"
+            />
+            <span className={stopAfterFirstWin ? 'font-semibold text-emerald-400' : 'text-gray-400'}>
+              Stop After 1st Win
+            </span>
+          </label>
+
+          <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-xs">
+            <input
+              type="checkbox"
+              checked={audioAlert}
+              onChange={(e) => setAudioAlert(e.target.checked)}
+              className="h-3.5 w-3.5 accent-amber-500"
+            />
+            <Volume2 className={`h-3.5 w-3.5 ${audioAlert ? 'text-amber-400' : 'text-gray-500'}`} />
+            <span className={audioAlert ? 'font-semibold text-amber-300' : 'text-gray-400'}>Beep</span>
+          </label>
+
           {/* Auto-Refresh Live (5s) Switch */}
           <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-xs">
             <input
@@ -143,6 +212,222 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
           </button>
         </div>
       </div>
+
+      {/* V5 Two-Chart Co-Pilot Section */}
+      {status?.v5_copilot && (() => {
+        const v5 = status.v5_copilot;
+        const biasBadgeClass =
+          v5.morning_bias === 'CALL'
+            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+            : v5.morning_bias === 'PUT'
+              ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+              : v5.morning_bias === 'NEUTRAL'
+                ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                : 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300';
+
+        return (
+          <div className="space-y-4">
+            {/* DONE FOR TODAY / Active V5 Alert Banners */}
+            {v5.done_for_today && (
+              <div className="flex items-center justify-between rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-200">
+                <div className="flex items-center gap-2.5">
+                  <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+                  <div>
+                    <span className="font-bold tracking-wide text-emerald-300">DONE FOR TODAY</span>
+                    <span className="ml-2 text-emerald-200/80">
+                      {v5.won_today
+                        ? 'Trade #1 closed in profit (Stop After 1st Win active).'
+                        : `Max daily trade cap (${v5.trades_today}/${v5.max_trades_per_day}) reached.`}
+                    </span>
+                  </div>
+                </div>
+                <span className="font-mono text-xs font-semibold text-emerald-300">
+                  Trades: {v5.trades_today} / {v5.max_trades_per_day}
+                </span>
+              </div>
+            )}
+
+            {v5.v5_signal_active && (
+              <div className="animate-pulse rounded-xl border-2 border-emerald-400 bg-emerald-500/15 p-4 shadow-lg shadow-emerald-950/30">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Bell className="h-5 w-5 text-emerald-300" />
+                    <div>
+                      <div className="text-sm font-bold text-emerald-200">
+                        V5 ENTRY ALERT: BUY {v5.option_side} ({v5.setup_type}) — {v5.opt_tv_symbol}
+                      </div>
+                      <div className="text-xs text-emerald-200/80">
+                        1-Lot ({v5.lot_size} Qty) • Risk: ₹{v5.risk_inr.toLocaleString('en-IN')} • Reward (1.3R): ₹
+                        {v5.reward_inr.toLocaleString('en-IN')}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4 font-mono text-xs">
+                    <div>
+                      <span className="text-gray-400">Entry: </span>
+                      <span className="font-bold text-white">{v5.entry_price}</span>
+                    </div>
+                    <div>
+                      <span className="text-gray-400">SL: </span>
+                      <span className="font-bold text-rose-300">{v5.sl_price}</span>
+                    </div>
+                    <div>
+                      <span className="text-gray-400">+1R BE: </span>
+                      <span className="font-bold text-amber-300">{v5.be_level}</span>
+                    </div>
+                    <div>
+                      <span className="text-gray-400">1.3R TP: </span>
+                      <span className="font-bold text-emerald-300">{v5.target_price}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Two-Chart V5 Co-Pilot Cards */}
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              {/* Card 1: Morning Futures VWAP BIAS (09:20 - 09:50 IST) */}
+              <div className="rounded-xl border border-gray-800 bg-[#111827] p-4 lg:col-span-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-gray-100">
+                      1. Morning Futures VWAP BIAS (09:20–09:50 IST)
+                    </h3>
+                    <p className="text-[11px] text-gray-400">
+                      Session: {v5.session_date} • Source: {v5.data_source}
+                    </p>
+                  </div>
+                  <span className={`rounded-lg border px-2.5 py-1 text-xs font-bold ${biasBadgeClass}`}>
+                    {v5.bias_badge}
+                  </span>
+                </div>
+
+                <div className="mt-3 grid grid-cols-3 gap-2.5 text-xs">
+                  <div className="rounded-lg bg-[#0B0F19] p-2.5">
+                    <div className="text-[11px] text-gray-400">Futures LTP / VWAP</div>
+                    <div className="mt-0.5 font-mono font-semibold text-gray-100">
+                      {v5.futures_ltp} / <span className="text-amber-400">{v5.futures_vwap}</span>
+                    </div>
+                    <div className="text-[10px] text-gray-500">
+                      Side: {v5.futures_vwap_side} {v5.breakout_time ? `• BO @ ${v5.breakout_time}` : ''}
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg bg-[#0B0F19] p-2.5">
+                    <div className="text-[11px] text-gray-400">Morning ATM Strike</div>
+                    <div className="mt-0.5 font-mono text-sm font-bold text-cyan-300">
+                      {v5.atm_strike} {v5.option_side}
+                    </div>
+                    <div className="text-[10px] text-gray-500">09:15 Open: {v5.morning_spot_open}</div>
+                  </div>
+
+                  <div className="rounded-lg bg-[#0B0F19] p-2.5">
+                    <div className="text-[11px] text-gray-400">Discipline Tracker</div>
+                    <div className="mt-0.5 font-mono font-bold text-gray-100">
+                      {v5.trades_today} / {v5.max_trades_per_day} Trades
+                    </div>
+                    <div className="text-[10px] text-emerald-400">
+                      Stop 1st Win: {v5.stop_after_first_win ? 'ON' : 'OFF'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-800 bg-[#0B0F19] px-3 py-2 text-xs">
+                  <div className="font-mono text-gray-200">
+                    TV: <span className="font-semibold text-cyan-300">{v5.opt_tv_symbol}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('tv', v5.opt_tv_symbol)}
+                      className="inline-flex items-center gap-1 rounded border border-gray-700 bg-[#111827] px-2 py-1 text-[11px] text-gray-200 hover:border-cyan-500/60"
+                    >
+                      {copiedKey === 'tv' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                      {copiedKey === 'tv' ? 'Copied!' : 'Copy TV'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('fyers', v5.opt_fyers_symbol)}
+                      className="inline-flex items-center gap-1 rounded border border-gray-700 bg-[#111827] px-2 py-1 text-[11px] text-gray-200 hover:border-cyan-500/60"
+                    >
+                      {copiedKey === 'fyers' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                      {copiedKey === 'fyers' ? 'Copied!' : 'Copy FYERS'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Card 2: Live V5 Option Entry Scanner (09:19 - 11:30 IST) */}
+              <div className="rounded-xl border border-gray-800 bg-[#111827] p-4 lg:col-span-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-gray-100">
+                      2. Live V5 Option Entry Scanner (09:19–11:30 IST)
+                    </h3>
+                    <p className="text-[11px] text-gray-400">
+                      {v5.opt_tv_symbol} • LTP: {v5.opt_ltp} • Opt VWAP: {v5.opt_vwap} • RSI: {v5.opt_rsi}
+                    </p>
+                  </div>
+                  <span
+                    className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                      v5.v5_signal_active
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-gray-800 text-gray-400'
+                    }`}
+                  >
+                    {v5.v5_signal_active ? `SIGNAL: ${v5.setup_type}` : 'SCANNING'}
+                  </span>
+                </div>
+
+                <div className="mt-3 grid grid-cols-3 gap-2 text-[11px]">
+                  {[
+                    ['Futures VWAP Side', v5.checks.futures_vwap_side],
+                    ['Opt VWAP Cut/Wick', v5.checks.option_vwap_cut],
+                    ['Body >= 0.40', v5.checks.body_min_40],
+                    ['Close Top <= 0.40', v5.checks.close_top_40],
+                    ['ATR/RSI Guard', v5.checks.atr_rsi_guard],
+                    ['09:19–11:30 Window', v5.checks.in_v5_window],
+                  ].map(([label, ok]) => (
+                    <div
+                      key={String(label)}
+                      className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 ${
+                        ok ? 'bg-emerald-500/10 text-emerald-300' : 'bg-[#0B0F19] text-gray-400'
+                      }`}
+                    >
+                      {ok ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> : <XCircle className="h-3.5 w-3.5 shrink-0 text-gray-600" />}
+                      <span className="truncate">{String(label)}</span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="mt-3 grid grid-cols-4 gap-2 rounded-lg bg-[#0B0F19] p-2.5 text-center font-mono text-xs">
+                  <div>
+                    <div className="text-[10px] text-gray-400">Entry</div>
+                    <div className="font-bold text-white">{v5.entry_price}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-gray-400">SL ([6,21])</div>
+                    <div className="font-bold text-rose-400">{v5.sl_price}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-gray-400">+1R BE</div>
+                    <div className="font-bold text-amber-400">{v5.be_level}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-gray-400">1.3R Target</div>
+                    <div className="font-bold text-emerald-400">{v5.target_price}</div>
+                  </div>
+                </div>
+
+                <div className="mt-2 flex items-center justify-between text-[11px] text-gray-400">
+                  <span>1-Lot ({v5.lot_size} Qty) Risk: ₹{v5.risk_inr.toLocaleString('en-IN')}</span>
+                  <span>1.3R Reward: <strong className="text-emerald-400">₹{v5.reward_inr.toLocaleString('en-IN')}</strong></span>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Live Metrics Strip */}
       {status && (

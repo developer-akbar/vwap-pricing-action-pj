@@ -599,7 +599,8 @@ def export_backtest_xlsx() -> StreamingResponse:
 @app.get("/api/scanner/status")
 def scanner_status(
     underlying: str | None = Query(default=None),
-    max_trades_per_day: int = Query(default=1, ge=1, le=5),
+    max_trades_per_day: int = Query(default=2, ge=1, le=5),
+    stop_after_first_win: bool = Query(default=True),
 ) -> dict[str, Any]:
     if not underlying:
         underlying = get_current_nifty_futures_symbol()
@@ -608,11 +609,13 @@ def scanner_status(
         underlying=underlying,
         max_trades_per_day=max_trades_per_day,
         lot_size=get_default_lot_size(underlying),
+        risk_reward_ratio=1.3,
     )
     tick = evaluate_live_scanner_tick(
         underlying=underlying,
         mode=_SCANNER_STATE["mode"],
         config=cfg,
+        stop_after_first_win=stop_after_first_win,
     )
     all_trades = list_live_trades(limit=50)
     today_str = datetime.now(IST).strftime("%Y-%m-%d")
@@ -622,6 +625,7 @@ def scanner_status(
         **tick,
         "daily_trade_count": len(today_trades),
         "max_trades_per_day": max_trades_per_day,
+        "stop_after_first_win": stop_after_first_win,
         "daily_pnl": today_pnl,
         "daily_loss_limit": 2000.0,
         "recent_trades": all_trades,
@@ -631,9 +635,14 @@ def scanner_status(
 @app.post("/api/scanner/tick")
 def scanner_tick(
     underlying: str | None = Query(default=None),
-    max_trades_per_day: int = Query(default=1, ge=1, le=5),
+    max_trades_per_day: int = Query(default=2, ge=1, le=5),
+    stop_after_first_win: bool = Query(default=True),
 ) -> dict[str, Any]:
-    return scanner_status(underlying=underlying, max_trades_per_day=max_trades_per_day)
+    return scanner_status(
+        underlying=underlying,
+        max_trades_per_day=max_trades_per_day,
+        stop_after_first_win=stop_after_first_win,
+    )
 
 
 @app.post("/api/scanner/mode")

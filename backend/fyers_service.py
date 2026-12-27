@@ -691,23 +691,305 @@ def place_fyers_intraday_order(symbol: str, qty: int, side_int: int = 1) -> str 
     raise RuntimeError(f"Fyers order failed: {resp}")
 
 
+def _fetch_recent_5m_candles(symbol: str, days: int = 4) -> tuple[pd.DataFrame, str]:
+    """Fetch recent 5m candles from Fyers (single chunk, no rate-limit sleep) or fallback to synthetic."""
+    end_dt = datetime.now(IST).date()
+    start_dt = end_dt - timedelta(days=days)
+    df, src = fetch_1y_historical_candles(
+        underlying=symbol,
+        start_date=start_dt.strftime("%Y-%m-%d"),
+        end_date=end_dt.strftime("%Y-%m-%d"),
+    )
+    if df is not None and not df.empty:
+        df = df.sort_values("timestamp").reset_index(drop=True)
+    return df, src
+
+
+def _format_tv_option_symbol(fyers_symbol: str, underlying: str, atm_strike: int, side: str) -> str:
+    """Convert FYERS option symbol (e.g. NSE:NIFTY26D2925500PE) to TradingView style (NIFTY29DEC25500PE)."""
+    import re
+    clean = fyers_symbol.split(":")[-1] if ":" in fyers_symbol else fyers_symbol
+    # Match weekly format like NIFTY26D2925500PE or NIFTY26O0625500CE
+    m_wk = re.match(r"^(NIFTY|BANKNIFTY|SENSEX)(\d{2})([A-Z])(\d{2})(\d+)(CE|PE)$", clean)
+    month_map = {
+        "1": "JAN", "2": "FEB", "3": "MAR", "4": "APR", "5": "MAY", "6": "JUN",
+        "7": "JUL", "8": "AUG", "9": "SEP", "O": "OCT", "N": "NOV", "D": "DEC",
+        "J": "JAN", "F": "FEB", "M": "MAR", "A": "APR",
+    }
+    if m_wk:
+        root, _yy, m_code, dd, strike, opt_type = m_wk.groups()
+        mmm = month_map.get(m_code, "DEC")
+        return f"{root}{dd}{mmm}{strike}{opt_type}"
+    m_mo = re.match(r"^(NIFTY|BANKNIFTY|SENSEX)(\d{2}[A-Z]{3}\d+(?:CE|PE))$", clean)
+    if m_mo:
+        return clean
+    upper = underlying.upper()
+    root = "BANKNIFTY" if "BANK" in upper else "SENSEX" if "SENSEX" in upper else "NIFTY"
+    now_ist = datetime.now(IST)
+    return f"{root}{now_ist.strftime('%d%b').upper()}{atm_strike}{side}"
+
+
+def _compute_intraday_vwap_series(df: pd.DataFrame) -> pd.Series:
+    """Compute session-anchored intraday VWAP (09:15 IST reset) using volume or H-L proxy."""
+    if df.empty:
+        return pd.Series(dtype=float)
+    hlc3 = (df["high"].astype(float) + df["low"].astype(float) + df["close"].astype(float)) / 3.0
+    vol = df["volume"].astype(float)
+    rng = (df["high"].astype(float) - df["low"].astype(float)).clip(lower=0.05)
+    eff_vol = vol.where(vol > 0, rng)
+    dates = df["timestamp"].dt.date
+    tpv = hlc3 * eff_vol
+    cum_tpv = tpv.groupby(dates).cumsum()
+    cum_vol = eff_vol.groupby(dates).cumsum()
+    return (cum_tpv / cum_vol.replace(0, 1.0)).fillna(hlc3)
+
+
+def _evaluate_v5_live_copilot(
+    underlying: str,
+    fut_df: pd.DataFrame,
+    data_source: str,
+    max_trades_per_day: int,
+    stop_after_first_win: bool,
+    today_trades: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Evaluate the validated 1-lot V5 two-chart Co-Pilot state on live Futures + ATM Option."""
+    now_ist = datetime.now(IST)
+    lot_size = get_default_lot_size(underlying)
+    upper = underlying.upper()
+    is_bank = "BANK" in upper
+    is_sensex = "SENSEX" in upper
+    strike_step = 100 if (is_bank or is_sensex) else 50
+    spot_symbol = "NSE:BANKNIFTY-INDEX" if is_bank else "BSE:SENSEX-INDEX" if is_sensex else "NSE:NIFTY50-INDEX"
+
+    fut_work = fut_df.copy()
+    fut_work["fut_vwap"] = _compute_intraday_vwap_series(fut_work)
+    latest_date = fut_work["timestamp"].dt.date.max()
+    day_fut = fut_work[fut_work["timestamp"].dt.date == latest_date].copy().reset_index(drop=True)
+
+    # 1. Morning Futures VWAP BIAS (09:20 - 09:50 IST) with reclaim/rejection flip
+    morning_bias = "WAITING"
+    breakout_time: str | None = None
+    flip_count = 0
+    last_dir: str | None = None
+    for _, row in day_fut.iterrows():
+        t = row["timestamp"].time()
+        if t < time(9, 20) or t > time(9, 50):
+            continue
+        c = float(row["close"])
+        o = float(row["open"])
+        v = float(row["fut_vwap"])
+        if c > v and c > o:
+            if last_dir == "PUT":
+                flip_count += 1
+            last_dir = "CALL"
+            breakout_time = row["timestamp"].strftime("%H:%M")
+        elif c < v and c < o:
+            if last_dir == "CALL":
+                flip_count += 1
+            last_dir = "PUT"
+            breakout_time = row["timestamp"].strftime("%H:%M")
+
+    is_today_session = latest_date == now_ist.date()
+    past_bias_window = (not is_today_session) or (now_ist.time() >= time(9, 50))
+    if flip_count >= 2:
+        morning_bias = "NEUTRAL"
+    elif last_dir in ("CALL", "PUT"):
+        morning_bias = last_dir
+    elif past_bias_window:
+        morning_bias = "NEUTRAL"
+    else:
+        morning_bias = "WAITING"
+
+    if morning_bias == "CALL":
+        bias_badge = "CALL (Buy ATM CE)"
+    elif morning_bias == "PUT":
+        bias_badge = "PUT (Buy ATM PE)"
+    elif morning_bias == "NEUTRAL":
+        bias_badge = "NEUTRAL / CHOPPY (Skip Today)"
+    else:
+        bias_badge = "Waiting for 09:20–09:50 Breakout"
+
+    latest_fut = day_fut.iloc[-1]
+    fut_ltp = round(float(latest_fut["close"]), 2)
+    fut_vwap = round(float(latest_fut["fut_vwap"]), 2)
+    fut_vwap_side = "ABOVE" if fut_ltp > fut_vwap else "BELOW"
+
+    # 2. Morning Spot 09:15 Open -> Auto-ATM Strike
+    morning_spot_open = fut_ltp
+    if data_source == "FYERS_LIVE":
+        try:
+            spot_df, spot_src = _fetch_recent_5m_candles(spot_symbol, days=3)
+            if spot_src == "FYERS_LIVE" and not spot_df.empty:
+                day_spot = spot_df[spot_df["timestamp"].dt.date == latest_date]
+                if not day_spot.empty:
+                    morning_spot_open = round(float(day_spot.iloc[0]["open"]), 2)
+        except Exception:
+            pass
+    elif not day_fut.empty:
+        morning_spot_open = round(float(day_fut.iloc[0]["open"]), 2)
+
+    atm_strike = int(round(morning_spot_open / strike_step) * strike_step)
+    target_side = "PE" if morning_bias == "PUT" else "CE"
+    opt_fyers_symbol, opt_chain_ltp = resolve_atm_option_symbol(underlying, morning_spot_open, target_side)
+    opt_tv_symbol = _format_tv_option_symbol(opt_fyers_symbol, underlying, atm_strike, target_side)
+
+    # 3. Live V5 Option Entry Scanner (09:19 - 11:30 IST)
+    opt_ltp = round(opt_chain_ltp, 2)
+    opt_vwap = opt_ltp
+    opt_rsi = 50.0
+    opt_atr = 10.0
+    setup_type = "None"
+    checks = {
+        "futures_vwap_side": False,
+        "option_vwap_cut": False,
+        "body_min_40": False,
+        "close_top_40": False,
+        "atr_rsi_guard": True,
+        "in_v5_window": time(9, 19) <= now_ist.time() <= time(11, 30),
+    }
+    v5_signal_active = False
+    entry_price = opt_ltp
+    sl_price = round(max(1.0, opt_ltp - 15.0), 2)
+    risk_pts = round(entry_price - sl_price, 2)
+    be_level = round(entry_price + risk_pts, 2)
+    target_price = round(entry_price + 1.3 * risk_pts, 2)
+
+    if data_source == "FYERS_LIVE" and "NSE:" in opt_fyers_symbol:
+        try:
+            opt_df, opt_src = _fetch_recent_5m_candles(opt_fyers_symbol, days=3)
+            if opt_src == "FYERS_LIVE" and len(opt_df) >= 15:
+                opt_df["opt_vwap"] = _compute_intraday_vwap_series(opt_df)
+                tr = pd.concat(
+                    [
+                        opt_df["high"] - opt_df["low"],
+                        (opt_df["high"] - opt_df["close"].shift(1)).abs(),
+                        (opt_df["low"] - opt_df["close"].shift(1)).abs(),
+                    ],
+                    axis=1,
+                ).max(axis=1)
+                opt_df["opt_atr"] = tr.rolling(14, min_periods=1).mean()
+                delta = opt_df["close"].diff()
+                gain = delta.clip(lower=0.0).rolling(14, min_periods=1).mean()
+                loss = (-delta.clip(upper=0.0)).rolling(14, min_periods=1).mean()
+                rs = gain / loss.replace(0, 1e-6)
+                opt_df["opt_rsi"] = 100.0 - (100.0 / (1.0 + rs))
+
+                last_opt = opt_df.iloc[-1]
+                o_o = float(last_opt["open"])
+                o_h = float(last_opt["high"])
+                o_l = float(last_opt["low"])
+                o_c = float(last_opt["close"])
+                o_v = float(last_opt["opt_vwap"])
+                o_atr = max(float(last_opt["opt_atr"]), 1.0)
+                o_rsi = float(last_opt["opt_rsi"])
+                rng = max(o_h - o_l, 0.05)
+
+                opt_ltp = round(o_c, 2)
+                opt_vwap = round(o_v, 2)
+                opt_atr = round(o_atr, 2)
+                opt_rsi = round(o_rsi, 2)
+
+                vwap_cut = o_o <= o_v and o_c > o_v
+                wick_cut = o_l < o_v and o_c > o_v
+                fut_side_ok = (target_side == "CE" and fut_ltp > fut_vwap) or (
+                    target_side == "PE" and fut_ltp < fut_vwap
+                )
+                body_ok = o_c > o_o and ((o_c - o_o) / rng) >= 0.40
+                close_top_ok = ((o_h - o_c) / rng) <= 0.40
+                atr_rsi_ok = (o_c - o_v) <= 2.8 * o_atr and o_rsi <= 75.0
+
+                checks["futures_vwap_side"] = fut_side_ok
+                checks["option_vwap_cut"] = vwap_cut or wick_cut
+                checks["body_min_40"] = body_ok
+                checks["close_top_40"] = close_top_ok
+                checks["atr_rsi_guard"] = atr_rsi_ok
+                setup_type = "VWAP Cut" if vwap_cut else ("VWAP Wick Cut" if wick_cut else "None")
+
+                raw_sl = min(o_l, o_v) - 1.0
+                risk_pts = round(min(max(o_c - raw_sl, 6.0), 21.0), 2)
+                entry_price = round(o_c, 2)
+                sl_price = round(max(1.0, entry_price - risk_pts), 2)
+                be_level = round(entry_price + risk_pts, 2)
+                target_price = round(entry_price + 1.3 * risk_pts, 2)
+
+                v5_signal_active = (
+                    morning_bias in ("CALL", "PUT")
+                    and checks["in_v5_window"]
+                    and fut_side_ok
+                    and (vwap_cut or wick_cut)
+                    and body_ok
+                    and close_top_ok
+                    and atr_rsi_ok
+                )
+        except Exception:
+            pass
+
+    trades_today = len(today_trades)
+    won_today = any(
+        str(t.get("status")) != "OPEN" and float(t.get("net_pnl") or 0.0) > 0.0
+        for t in today_trades
+    )
+    done_for_today = (stop_after_first_win and won_today) or (trades_today >= max_trades_per_day)
+
+    if done_for_today:
+        v5_signal_active = False
+
+    return {
+        "session_date": str(latest_date),
+        "data_source": data_source,
+        "morning_bias": morning_bias,
+        "bias_badge": bias_badge,
+        "breakout_time": breakout_time,
+        "futures_ltp": fut_ltp,
+        "futures_vwap": fut_vwap,
+        "futures_vwap_side": fut_vwap_side,
+        "morning_spot_open": morning_spot_open,
+        "atm_strike": atm_strike,
+        "option_side": target_side,
+        "opt_fyers_symbol": opt_fyers_symbol,
+        "opt_tv_symbol": opt_tv_symbol,
+        "opt_ltp": opt_ltp,
+        "opt_vwap": opt_vwap,
+        "opt_atr": opt_atr,
+        "opt_rsi": opt_rsi,
+        "setup_type": setup_type,
+        "checks": checks,
+        "v5_signal_active": v5_signal_active,
+        "entry_price": entry_price,
+        "sl_price": sl_price,
+        "risk_pts": risk_pts,
+        "be_level": be_level,
+        "target_price": target_price,
+        "lot_size": lot_size,
+        "risk_inr": round(risk_pts * lot_size, 2),
+        "reward_inr": round(1.3 * risk_pts * lot_size, 2),
+        "trades_today": trades_today,
+        "max_trades_per_day": max_trades_per_day,
+        "stop_after_first_win": stop_after_first_win,
+        "won_today": won_today,
+        "done_for_today": done_for_today,
+    }
+
+
 def evaluate_live_scanner_tick(
     underlying: str,
     mode: str,
     config: StrategyConfig | None = None,
+    stop_after_first_win: bool = True,
 ) -> dict[str, Any]:
-    """Evaluate the latest 5-minute candle and manage paper/live positions."""
+    """Evaluate the latest 5-minute candle and manage paper/live positions + V5 Co-Pilot."""
     if config is None:
         config = StrategyConfig(
             underlying=underlying,
             lot_size=get_default_lot_size(underlying),
+            risk_reward_ratio=1.3,
         )
 
-    # Use recent synthetic or live candles for current intraday evaluation
-    df = generate_synthetic_1y_data(underlying=underlying, days=5)
+    # Fetch live recent 5m Futures/Spot candles from FYERS when connected, else synthetic fallback
+    df, data_source = _fetch_recent_5m_candles(symbol=underlying, days=4)
     ind = compute_indicators(df)
     latest = ind.iloc[-1]
-    prev = ind.iloc[-2]
+    prev = ind.iloc[-2] if len(ind) >= 2 else latest
 
     spot = float(latest["close"])
     vwap = float(latest["vwap"])
@@ -764,23 +1046,32 @@ def evaluate_live_scanner_tick(
             close_live_trade(pos["id"], now_str, round(spot, 2), exit_opt, exit_reason, net_pnl)
             action_taken = f"EXIT_{side} ({exit_reason})"
 
-    # If flat and below max_trades_per_day, check if latest candle triggers CE/PE
+    # Evaluate V5 Live Co-Pilot state & discipline rules
     open_trades_after = [t for t in get_open_live_trades() if t["underlying"] == underlying]
     today_prefix = now_ist.strftime("%Y-%m-%d")
-    today_count = sum(
-        1 for t in list_live_trades(limit=50)
+    today_trades = [
+        t for t in list_live_trades(limit=50)
         if str(t.get("entry_time", "")).startswith(today_prefix)
+    ]
+    v5_copilot = _evaluate_v5_live_copilot(
+        underlying=underlying,
+        fut_df=df,
+        data_source=data_source,
+        max_trades_per_day=config.max_trades_per_day,
+        stop_after_first_win=stop_after_first_win,
+        today_trades=today_trades,
     )
-    # During 09:15-09:20 IST, evaluate the live forming 09:15 candle at 09:19:00 IST (4th minute)
+
     first_bar_ready = (latest["time_obj"] != time(9, 15)) or (now_ist.time() >= time(9, 19))
     if (
         not open_trades_after
-        and today_count < config.max_trades_per_day
+        and not v5_copilot["done_for_today"]
         and first_bar_ready
-        and (bool(latest["signal_ce"]) or bool(latest["signal_pe"]))
+        and v5_copilot["v5_signal_active"]
     ):
-        side = "CE" if bool(latest["signal_ce"]) else "PE"
-        opt_sym, opt_ltp = resolve_atm_option_symbol(underlying, spot, side)
+        side = v5_copilot["option_side"]
+        opt_sym = v5_copilot["opt_fyers_symbol"]
+        opt_ltp = v5_copilot["entry_price"]
         risk_pts = max(spot * 0.0015, abs(spot - vwap))
         sl_spot = round(spot - risk_pts if side == "CE" else spot + risk_pts, 2)
         target_spot = round(
@@ -802,7 +1093,7 @@ def evaluate_live_scanner_tick(
                 "underlying": underlying,
                 "option_symbol": opt_sym,
                 "side": side,
-                "trigger_setup": f"VWAP + {latest['pa_pattern']}",
+                "trigger_setup": f"V5 {v5_copilot['setup_type']}",
                 "entry_time": now_str,
                 "entry_spot": round(spot, 2),
                 "entry_option_price": opt_ltp,
@@ -814,7 +1105,7 @@ def evaluate_live_scanner_tick(
                 "order_id": order_id,
             }
         )
-        action_taken = f"ENTRY_{side}"
+        action_taken = f"ENTRY_{side} (V5)"
 
     vwap_dist = round(((spot - vwap) / vwap) * 100.0, 3)
     raw_vol = int(latest["volume"])
@@ -845,10 +1136,11 @@ def evaluate_live_scanner_tick(
         "stoch_cross": "BULLISH" if stoch_k > stoch_d else "BEARISH",
         "pa_pattern": str(latest["pa_pattern"]),
         "premarket_bias": str(latest.get("premarket_bias", "NEUTRAL")),
-        "signal_ce": bool(latest["signal_ce"]),
-        "signal_pe": bool(latest["signal_pe"]),
+        "signal_ce": bool(v5_copilot["v5_signal_active"] and v5_copilot["option_side"] == "CE"),
+        "signal_pe": bool(v5_copilot["v5_signal_active"] and v5_copilot["option_side"] == "PE"),
         "action_taken": action_taken,
         "open_positions": [t for t in get_open_live_trades() if t["underlying"] == underlying],
+        "v5_copilot": v5_copilot,
     }
 
 

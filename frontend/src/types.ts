@@ -197,6 +197,49 @@ export interface LiveTrade {
   order_id: string | null;
 }
 
+export interface V5CopilotState {
+  session_date: string;
+  data_source: string;
+  morning_bias: 'CALL' | 'PUT' | 'NEUTRAL' | 'WAITING' | string;
+  bias_badge: string;
+  breakout_time: string | null;
+  futures_ltp: number;
+  futures_vwap: number;
+  futures_vwap_side: 'ABOVE' | 'BELOW' | string;
+  morning_spot_open: number;
+  atm_strike: number;
+  option_side: 'CE' | 'PE' | string;
+  opt_fyers_symbol: string;
+  opt_tv_symbol: string;
+  opt_ltp: number;
+  opt_vwap: number;
+  opt_atr: number;
+  opt_rsi: number;
+  setup_type: string;
+  checks: {
+    futures_vwap_side: boolean;
+    option_vwap_cut: boolean;
+    body_min_40: boolean;
+    close_top_40: boolean;
+    atr_rsi_guard: boolean;
+    in_v5_window: boolean;
+  };
+  v5_signal_active: boolean;
+  entry_price: number;
+  sl_price: number;
+  risk_pts: number;
+  be_level: number;
+  target_price: number;
+  lot_size: number;
+  risk_inr: number;
+  reward_inr: number;
+  trades_today: number;
+  max_trades_per_day: number;
+  stop_after_first_win: boolean;
+  won_today: boolean;
+  done_for_today: boolean;
+}
+
 export interface ScannerStatus {
   timestamp: string;
   underlying: string;
@@ -222,10 +265,12 @@ export interface ScannerStatus {
   action_taken: string;
   daily_trade_count: number;
   max_trades_per_day: number;
+  stop_after_first_win?: boolean;
   daily_pnl: number;
   daily_loss_limit: number;
   open_positions: LiveTrade[];
   recent_trades: LiveTrade[];
+  v5_copilot?: V5CopilotState;
 }
 
 export interface ExpiredQuota {
