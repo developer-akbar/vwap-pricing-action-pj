@@ -430,8 +430,8 @@ def compute_v4_option_indicators(
     df["opt_rsi"] = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
 
     # Vectorized Pine Script V4 entry conditions
-    vwap_body_pct = float(params.get("vwap_body_pct", 0.35))
-    close_top_pct = float(params.get("close_top_pct", 0.35))
+    vwap_body_pct = float(params.get("vwap_body_pct", 0.40))
+    close_top_pct = float(params.get("close_top_pct", 0.40))
     allow_wick_cut = bool(params.get("allow_wick_vwap_cut", True))
     allow_vwap_bounce = bool(params.get("allow_vwap_bounce", False))
     vwap_bounce_tol_pct = float(params.get("vwap_bounce_tol_pct", 0.5))
@@ -463,6 +463,81 @@ def compute_v4_option_indicators(
     return df
 
 
+def _build_spot_zone_lookup(
+    spot_df: pd.DataFrame, v11_bars: int = 2, zone_tol_atr: float = 0.20
+) -> dict[int, tuple[bool, bool]]:
+    """Port V5 15m Spot Support Reclaim / Resistance Rejection zone filter (zero lookahead)."""
+    if spot_df.empty:
+        return {}
+
+    sdf = spot_df.copy()
+    sdf["timestamp"] = pd.to_datetime(sdf["timestamp"])
+    if sdf["timestamp"].dt.tz is None:
+        sdf["timestamp"] = sdf["timestamp"].dt.tz_localize(IST)
+    else:
+        sdf["timestamp"] = sdf["timestamp"].dt.tz_convert(IST)
+    sdf = sdf.sort_values("timestamp").drop_duplicates(subset=["timestamp"]).reset_index(drop=True)
+
+    sdf_idx = sdf.set_index("timestamp")
+    df15 = (
+        sdf_idx.resample("15min", offset="15min")
+        .agg({"open": "first", "high": "max", "low": "min", "close": "last"})
+        .dropna()
+    )
+    if df15.empty:
+        return {}
+
+    h15 = df15["high"].astype(float)
+    l15 = df15["low"].astype(float)
+    c15 = df15["close"].astype(float)
+    prev_c15 = c15.shift(1)
+    tr15 = pd.concat([h15 - l15, (h15 - prev_c15).abs(), (l15 - prev_c15).abs()], axis=1).max(axis=1)
+    atr15 = tr15.ewm(alpha=1.0 / 14.0, adjust=False).mean()
+
+    # Pivot low / high with left=v11_bars, right=v11_bars (confirmed only after right bars close)
+    sup_vals: list[float] = []
+    res_vals: list[float] = []
+    last_sup = float("nan")
+    last_res = float("nan")
+    for i in range(len(df15)):
+        # A pivot at idx_p = i - v11_bars is confirmed when bar i closes
+        idx_p = i - v11_bars
+        if idx_p >= v11_bars:
+            win_l = l15.iloc[idx_p - v11_bars : idx_p + v11_bars + 1]
+            win_h = h15.iloc[idx_p - v11_bars : idx_p + v11_bars + 1]
+            if float(l15.iloc[idx_p]) == float(win_l.min()):
+                last_sup = float(l15.iloc[idx_p])
+            if float(h15.iloc[idx_p]) == float(win_h.max()):
+                last_res = float(h15.iloc[idx_p])
+        sup_vals.append(last_sup)
+        res_vals.append(last_res)
+
+    df15["sup"] = pd.Series(sup_vals, index=df15.index).shift(1)
+    df15["res"] = pd.Series(res_vals, index=df15.index).shift(1)
+    df15["atr15"] = atr15.shift(1)
+
+    z15 = df15[["sup", "res", "atr15"]].reset_index()
+    merged = pd.merge_asof(sdf, z15, on="timestamp", direction="backward")
+
+    out: dict[int, tuple[bool, bool]] = {}
+    for _, r in merged.iterrows():
+        sup = r["sup"]
+        res = r["res"]
+        a15 = r["atr15"]
+        if pd.isna(sup) or pd.isna(res) or pd.isna(a15):
+            continue
+        radius = zone_tol_atr * float(a15)
+        sl = float(r["low"])
+        sh = float(r["high"])
+        sc = float(r["close"])
+        held = (sl <= float(sup) + radius) and (sh >= float(sup) - radius) and (sc > float(sup))
+        rejected = (sh >= float(res) - radius) and (sl <= float(res) + radius) and (sc < float(res))
+        ce_ok = held and not rejected
+        pe_ok = rejected and not held
+        out[int(r["timestamp"].timestamp())] = (ce_ok, pe_ok)
+    return out
+
+
 def backtest_single_expired_contract(
     df: pd.DataFrame,
     option_symbol: str,
@@ -473,7 +548,8 @@ def backtest_single_expired_contract(
     spot_lookup: dict[int, tuple[int, int, int, float, float]] | None = None,
     spot_or_map: dict[str, tuple[float, float]] | None = None,
     breakout_time_map: dict[str, str] | None = None,
-    fut_vwap_lookup: dict[int, tuple[float, float, float]] | None = None,
+    fut_vwap_lookup: dict[int, tuple[float, float, float, float, float]] | None = None,
+    spot_zone_lookup: dict[int, tuple[bool, bool]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Simulate V4 trades on one expired option contract and annotate candles."""
     if df.empty:
@@ -491,9 +567,10 @@ def backtest_single_expired_contract(
     stop_after_first_win = bool(params.get("stop_after_first_win", True))
     if stop_after_first_win:
         max_trades_day = min(max_trades_day, 2)
-    rr_ratio = float(params.get("rr_ratio", 1.5))
+    rr_ratio = float(params.get("rr_ratio", 1.3))
     book_partial_at_1r = bool(params.get("book_partial_at_1r", False))
     lock_half_r_at_1r = bool(params.get("lock_half_r_at_1r", False))
+    be_target_frac = float(params.get("be_target_frac", 0.0))
     if "be_trigger_r" in params:
         be_trigger_r = float(params["be_trigger_r"])
     elif "use_breakeven" in params and not bool(params["use_breakeven"]):
@@ -507,6 +584,8 @@ def backtest_single_expired_contract(
     spot_bias_mode = str(params.get("spot_bias_mode", "Morning Free + V11 HTF"))
     require_spot_or_breakout = bool(params.get("require_spot_or_breakout", False))
     require_futures_vwap = bool(params.get("require_futures_vwap", True))
+    futures_vwap_mode = str(params.get("futures_vwap_mode", "SIDE"))
+    use_spot_zone = bool(params.get("use_spot_zone", False))
 
     trades: list[dict[str, Any]] = []
     markers_by_idx: dict[int, dict[str, Any]] = {}
@@ -568,6 +647,16 @@ def backtest_single_expired_contract(
                 elif (
                     not book_partial_at_1r
                     and not lock_half_r_at_1r
+                    and be_target_frac > 0
+                    and not open_pos["be_locked"]
+                    and cl >= open_pos["entry_price"] + be_target_frac * (open_pos["target_price"] - open_pos["entry_price"])
+                ):
+                    open_pos["be_locked"] = True
+                    open_pos["sl_price"] = round(open_pos["entry_price"], 2)
+                elif (
+                    not book_partial_at_1r
+                    and not lock_half_r_at_1r
+                    and be_target_frac <= 0
                     and be_trigger_r > 0
                     and not open_pos["be_locked"]
                     and hi >= open_pos["entry_price"] + be_trigger_r * open_pos["risk"]
@@ -631,10 +720,24 @@ def backtest_single_expired_contract(
 
             # Left Chart (Futures): Real-volume Futures VWAP directional confirmation
             if require_futures_vwap and fut_vwap_lookup and bar_ts in fut_vwap_lookup:
-                fut_o, fut_c, fut_v = fut_vwap_lookup[bar_ts]
-                if option_type == "CE" and not (fut_c > fut_v and fut_c > fut_o):
+                fut_o, fut_h, fut_l, fut_c, fut_v = fut_vwap_lookup[bar_ts]
+                if futures_vwap_mode == "STRICT_CROSS":
+                    if option_type == "CE" and not (fut_l <= fut_v and fut_c > fut_v):
+                        continue
+                    if option_type == "PE" and not (fut_h >= fut_v and fut_c < fut_v):
+                        continue
+                else:
+                    if option_type == "CE" and not (fut_c > fut_v and fut_c > fut_o):
+                        continue
+                    if option_type == "PE" and not (fut_c < fut_v and fut_c < fut_o):
+                        continue
+
+            # V5 Optional 15m Spot Support Reclaim / Resistance Rejection Zone Filter
+            if use_spot_zone and spot_zone_lookup:
+                ce_ok, pe_ok = spot_zone_lookup.get(bar_ts, (False, False))
+                if option_type == "CE" and not ce_ok:
                     continue
-                if option_type == "PE" and not (fut_c < fut_v and fut_c < fut_o):
+                if option_type == "PE" and not pe_ok:
                     continue
 
             # Optional Spot 15m Opening Range Breakout (09:15-09:30 IST)
@@ -782,6 +885,7 @@ def run_expired_options_backtest(payload: dict[str, Any]) -> dict[str, Any]:
             spot_or_map=spot_or_map,
             breakout_time_map=breakout_time_map,
             fut_vwap_lookup=fut_vwap_lookup,
+            spot_zone_lookup=spot_zone_lookup,
         )
         all_trades.extend(trades_out)
         contract_results.append(
@@ -1326,7 +1430,9 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
     params.setdefault("end_hour", 11)
     params.setdefault("end_min", 30)
     params.setdefault("max_trades_per_day", 2)
-    params.setdefault("rr_ratio", 1.5)
+    params.setdefault("rr_ratio", 1.3)
+    params.setdefault("vwap_body_pct", 0.40)
+    params.setdefault("close_top_pct", 0.40)
     params.setdefault("min_sl_pts", 6.0)
     params.setdefault("max_sl_pts", 21.0)
     params.setdefault("allow_wick_vwap_cut", True)
@@ -1344,17 +1450,22 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
     spot_bias_mode = str(params.get("spot_bias_mode", "Morning Free + V11 HTF"))
     require_spot_or_breakout = bool(params.get("require_spot_or_breakout", False))
     require_futures_vwap = bool(params.get("require_futures_vwap", True))
+    use_spot_zone = bool(params.get("use_spot_zone", False))
+    zone_tol_atr = float(params.get("zone_tol_atr", 0.20))
     spot_lookup: dict[int, tuple[int, int, int, float, float]] | None = None
     spot_or_map: dict[str, tuple[float, float]] | None = None
-    fut_vwap_lookup: dict[int, tuple[float, float, float]] | None = None
+    spot_zone_lookup: dict[int, tuple[bool, bool]] | None = None
+    fut_vwap_lookup: dict[int, tuple[float, float, float, float, float]] | None = None
     all_from = min(str(d["date"]) for d in days)
     all_to = max(str(d["date"]) for d in days)
 
-    if spot_bias_mode != "OFF (Option Chart Only)" or require_spot_or_breakout:
+    if spot_bias_mode != "OFF (Option Chart Only)" or require_spot_or_breakout or use_spot_zone:
         spot_from = (datetime.strptime(all_from, "%Y-%m-%d").date() - timedelta(days=12)).strftime("%Y-%m-%d")
         spot_df = _fetch_spot_for_v11(underlying, spot_from, all_to)
         if not spot_df.empty:
             spot_lookup = _build_spot_bias_lookup(spot_df)
+            if use_spot_zone:
+                spot_zone_lookup = _build_spot_zone_lookup(spot_df, v11_bars=2, zone_tol_atr=zone_tol_atr)
             spot_df_or = spot_df.copy()
             spot_df_or["date_str"] = spot_df_or["timestamp"].dt.strftime("%Y-%m-%d")
             spot_df_or["time_obj"] = spot_df_or["timestamp"].dt.time
@@ -1382,6 +1493,8 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
             for _, fr in fut_df.iterrows():
                 fut_vwap_lookup[int(fr["timestamp"].timestamp())] = (
                     float(fr["open"]),
+                    float(fr["high"]),
+                    float(fr["low"]),
                     float(fr["close"]),
                     float(fr["fut_vwap"]),
                 )
@@ -1479,6 +1592,7 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
             spot_or_map=spot_or_map,
             breakout_time_map=breakout_time_map,
             fut_vwap_lookup=fut_vwap_lookup,
+            spot_zone_lookup=spot_zone_lookup,
         )
         all_trades.extend(trades_out)
         contract_results.append(

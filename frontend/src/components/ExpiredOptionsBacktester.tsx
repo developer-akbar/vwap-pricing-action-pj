@@ -121,18 +121,20 @@ export const ExpiredOptionsBacktester: React.FC = () => {
   const [stopAfterFirstWin, setStopAfterFirstWin] = useState<boolean>(true);
   const [requireSpotOrBreakout, setRequireSpotOrBreakout] = useState<boolean>(false);
   const [requireFuturesVwap, setRequireFuturesVwap] = useState<boolean>(true);
+  const [futuresVwapMode, setFuturesVwapMode] = useState<'SIDE' | 'STRICT_CROSS'>('SIDE');
+  const [useSpotZone, setUseSpotZone] = useState<boolean>(false);
   const [bookPartialAt1R, setBookPartialAt1R] = useState<boolean>(false);
   const [lockHalfRAt1R, setLockHalfRAt1R] = useState<boolean>(false);
-  const [vwapBodyPct, setVwapBodyPct] = useState<number>(0.35);
-  const [closeTopPct, setCloseTopPct] = useState<number>(0.35);
+  const [vwapBodyPct, setVwapBodyPct] = useState<number>(0.40);
+  const [closeTopPct, setCloseTopPct] = useState<number>(0.40);
   const [allowWickCut, setAllowWickCut] = useState<boolean>(true);
   const [allowVwapBounce, setAllowVwapBounce] = useState<boolean>(false);
   const [maxExtendAtr, setMaxExtendAtr] = useState<number>(2.8);
   const [rsiMaxBuy, setRsiMaxBuy] = useState<number>(75);
-  const [rrRatio, setRrRatio] = useState<number>(1.5);
+  const [rrRatio, setRrRatio] = useState<number>(1.3);
   const [minSlPts, setMinSlPts] = useState<number>(6);
   const [maxSlPts, setMaxSlPts] = useState<number>(21);
-  const [beTriggerR, setBeTriggerR] = useState<number>(1.0);
+  const [beTriggerOption, setBeTriggerOption] = useState<string>('1.0');
   const [lotSize, setLotSize] = useState<number>(65);
 
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
@@ -251,6 +253,9 @@ export const ExpiredOptionsBacktester: React.FC = () => {
           stop_after_first_win: stopAfterFirstWin,
           require_spot_or_breakout: requireSpotOrBreakout,
           require_futures_vwap: requireFuturesVwap,
+          futures_vwap_mode: futuresVwapMode,
+          use_spot_zone: useSpotZone,
+          zone_tol_atr: 0.20,
           book_partial_at_1r: bookPartialAt1R,
           lock_half_r_at_1r: lockHalfRAt1R,
           vwap_body_pct: vwapBodyPct,
@@ -262,7 +267,8 @@ export const ExpiredOptionsBacktester: React.FC = () => {
           rr_ratio: rrRatio,
           min_sl_pts: minSlPts,
           max_sl_pts: maxSlPts,
-          be_trigger_r: beTriggerR,
+          be_trigger_r: beTriggerOption === 'T0.85' ? 0 : Number(beTriggerOption),
+          be_target_frac: beTriggerOption === 'T0.85' ? 0.85 : 0,
           lot_size: lotSize,
         },
       });
@@ -999,16 +1005,17 @@ export const ExpiredOptionsBacktester: React.FC = () => {
               VWAP Bounce
             </label>
             <label className="flex items-center gap-1.5">
-              <span className="text-[11px] text-gray-400">BE Trigger R:</span>
+              <span className="text-[11px] text-gray-400">BE Trigger:</span>
               <select
-                value={beTriggerR}
-                onChange={(e) => setBeTriggerR(Number(e.target.value))}
+                value={beTriggerOption}
+                onChange={(e) => setBeTriggerOption(e.target.value)}
                 className="rounded border border-gray-700 bg-[#0B0F19] px-2 py-1 text-xs text-emerald-300"
               >
-                <option value={0}>OFF (0)</option>
-                <option value={1.0}>+1.0R</option>
-                <option value={1.2}>+1.2R</option>
-                <option value={1.5}>+1.5R</option>
+                <option value="0">OFF (0)</option>
+                <option value="1.0">+1.0R</option>
+                <option value="1.2">+1.2R</option>
+                <option value="1.5">+1.5R</option>
+                <option value="T0.85">V5: 0.85 * Target (Close)</option>
               </select>
             </label>
             <label className="flex items-center gap-1.5 text-cyan-300 font-medium">
@@ -1029,7 +1036,21 @@ export const ExpiredOptionsBacktester: React.FC = () => {
             </label>
             <label className="flex items-center gap-1.5 text-amber-300 font-medium">
               <input type="checkbox" checked={requireFuturesVwap} onChange={(e) => setRequireFuturesVwap(e.target.checked)} className="accent-amber-500" />
-              Futures VWAP Side + Option VWAP Cross
+              Futures VWAP
+              {requireFuturesVwap && (
+                <select
+                  value={futuresVwapMode}
+                  onChange={(e) => setFuturesVwapMode(e.target.value as 'SIDE' | 'STRICT_CROSS')}
+                  className="ml-1 rounded border border-gray-700 bg-[#0B0F19] px-1.5 py-0.5 text-[11px] text-amber-300"
+                >
+                  <option value="SIDE">Side (C &gt; V)</option>
+                  <option value="STRICT_CROSS">V5 Strict Cross</option>
+                </select>
+              )}
+            </label>
+            <label className="flex items-center gap-1.5 text-purple-300 font-medium">
+              <input type="checkbox" checked={useSpotZone} onChange={(e) => setUseSpotZone(e.target.checked)} className="accent-purple-500" />
+              15m Spot S/R Zone Filter
             </label>
           </div>
         </div>
