@@ -298,7 +298,7 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-semibold text-gray-100">
-                      1. Morning Futures VWAP BIAS (09:20–09:50 IST)
+                      1. Market Compass — Morning Futures VWAP BIAS (09:20–09:50 IST)
                     </h3>
                     <p className="text-[11px] text-gray-400">
                       Session: {v5.session_date} • Source: {v5.data_source}
@@ -392,7 +392,7 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-semibold text-gray-100">
-                      2. Live V5 Option Entry Scanner (09:19–11:30 IST)
+                      2. AKAL VWAP Strike — Live Option Entry Scanner (09:19–11:30 IST)
                     </h3>
                     <p className="text-[11px] text-gray-400">
                       {v5.opt_tv_symbol} • LTP: {v5.opt_ltp} • Opt VWAP: {v5.opt_vwap} • RSI: {v5.opt_rsi}

@@ -1,5 +1,5 @@
 //@version=6
-indicator("AK Sniper VWAP", shorttitle="AK Sniper", overlay=true, max_labels_count=400, max_lines_count=200, max_boxes_count=200)
+indicator("AKAL VWAP Strike", shorttitle="AKAL VWAP Strike", overlay=true, max_labels_count=400, max_lines_count=200, max_boxes_count=200)
 
 // ============================================================================
 // V4 Upgrades over V3 (for NIFTY CE / PE Option Strike 5m charts):
@@ -239,8 +239,8 @@ if barstate.isconfirmed and posSide == 0 and tradesToday < maxTradesPerDay and (
     setupType = vwapCutUp ? "VWAP Cut" : vwapWickCutUp ? "VWAP Wick Cut" : "VWAP Bounce"
     label.new(bar_index, posSL - rng * 0.2, sideTag + " (" + setupType + ")\nEntry: " + str.tostring(posEntry, format.mintick) + "\nSL: " + str.tostring(posSL, format.mintick) + " | TP: " + str.tostring(posTarget, format.mintick), style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
 
-plotshape(buyTriggered, title="Option V5 VWAP BUY", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.small)
-alertcondition(buyTriggered, title="Option V5 VWAP BUY", message="PJ V5: Pure Option VWAP Breakout BUY triggered!")
+plotshape(buyTriggered, title="AKAL VWAP Strike BUY", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.small)
+alertcondition(buyTriggered, title="AKAL VWAP Strike BUY", message="AKAL VWAP Strike: Pure Option VWAP Breakout BUY triggered!")
 
 // --- Status Panel (Top Right) ---
 var table panel = table.new(position.top_right, 2, 6, border_width=1)
@@ -248,7 +248,7 @@ if showPanel and barstate.islast
     biasColor = spotBias == 1 ? color.teal : spotBias == -1 ? color.maroon : color.gray
     alignText = spotBiasMode == "OFF (Option Chart Only)" ? "OPTION ONLY" : (isMorning and spotBiasMode == "Morning Free + V11 HTF") ? (isAligned ? "MORNING READY" : "5m OPPOSED") : microConflict ? "5m OPPOSED - WAIT" : isAligned ? "ALIGNED - READY" : "WAIT / SWITCH STRIKE"
     alignCol  = isAligned ? color.green : color.orange
-    table.cell(panel, 0, 0, "Spot V11 Bias", bgcolor=color.navy, text_color=color.white, text_size=size.small)
+    table.cell(panel, 0, 0, "Market Compass", bgcolor=color.navy, text_color=color.white, text_size=size.small)
     table.cell(panel, 1, 0, biasText(spotBias), bgcolor=biasColor, text_color=color.white, text_size=size.small)
     table.cell(panel, 0, 1, "Spot 5 / 15 / 30", bgcolor=color.navy, text_color=color.white, text_size=size.small)
     table.cell(panel, 1, 1, wordText(spot5) + " / " + wordText(spot15) + " / " + wordText(spot30), bgcolor=color.black, text_color=color.white, text_size=size.small)

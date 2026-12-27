@@ -622,7 +622,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
           </div>
           <div>
             <h2 className="text-base font-bold text-white">
-              Expired Options Backtester (Auto-ATM + Spot V11 Bias)
+              Expired Options Backtester (Market Compass + AKAL VWAP Strike)
             </h2>
             <p className="text-xs text-gray-400">
               Resolves 09:15 Spot Open → Morning ATM Strike • 12:00 PM New-Entry Cutoff • Single-Day SQLite Cache

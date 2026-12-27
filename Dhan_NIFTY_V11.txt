@@ -1,5 +1,5 @@
 //@version=6
-indicator("AK Market Compass", shorttitle="AK Compass", overlay=true, max_labels_count=480, max_lines_count=350)
+indicator("Market Compass", shorttitle="Market Compass", overlay=true, max_labels_count=480, max_lines_count=350)
 // Regular NIFTY 50 spot candles. No orders, options prices or futures feed.
 // Plan = prior structure. Watch = closed spot confirmation. Execution is manual.
 n=input.int(2,"Bars without a new extreme",minval=1,maxval=5)
