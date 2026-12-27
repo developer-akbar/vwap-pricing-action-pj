@@ -1,0 +1,13 @@
+frontend/node_modules
+frontend/dist
+backend/.venv
+backend/*.db
+backend/backups
+*.db
+*.sqlite
+*.sqlite3
+*.pine
+*.csv
+*.log
+*.pdf
+__pycache__

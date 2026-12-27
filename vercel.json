@@ -2,6 +2,11 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "buildCommand": "cd frontend && npm install && npm run build",
   "outputDirectory": "frontend/dist",
+  "functions": {
+    "api/index.py": {
+      "excludeFiles": "{frontend/**,*.pine,*.txt,*.csv,*.md,backend/backups/**,backend/*.db,backend/*.log,**/sphinx/**,**/boto3/**,**/botocore/**,**/s3transfer/**,**/setuptools/**,**/pandas/tests/**,**/numpy/tests/**,**/tests/**,**/__pycache__/**}"
+    }
+  },
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index.py" },
     { "source": "/(.*)", "destination": "/index.html" }

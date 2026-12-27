@@ -11,8 +11,6 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-import openpyxl
-from openpyxl.styles import Font, PatternFill
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -568,6 +566,12 @@ def export_backtest_xlsx() -> StreamingResponse:
     latest = get_latest_backtest_run()
     if not latest:
         raise HTTPException(status_code=404, detail="No backtest run found.")
+
+    try:
+        import openpyxl
+        from openpyxl.styles import Font, PatternFill
+    except ImportError:
+        return export_backtest_csv()
 
     wb = openpyxl.Workbook()
     ws_sum = wb.active
