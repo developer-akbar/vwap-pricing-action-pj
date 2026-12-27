@@ -36,13 +36,19 @@ def main() -> None:
         tables = [
             (
                 "expired_fno_daily_cache",
-                "SELECT option_symbol, trade_date, candles_json, created_at FROM expired_fno_daily_cache",
+                "SELECT * FROM expired_fno_daily_cache",
                 """
                 INSERT OR REPLACE INTO expired_fno_daily_cache (
-                    option_symbol, trade_date, candles_json, created_at
-                ) VALUES (?, ?, ?, ?)
+                    option_symbol, resolution, trade_date, candles_json, created_at
+                ) VALUES (?, ?, ?, ?, ?)
                 """,
-                lambda r: (r["option_symbol"], r["trade_date"], r["candles_json"], r["created_at"]),
+                lambda r: (
+                    str(r["option_symbol"] or "").strip(),
+                    str((r["resolution"] if "resolution" in r.keys() else None) or "5").strip() or "5",
+                    str(r["trade_date"] or "").strip(),
+                    str(r["candles_json"] or "[]"),
+                    str(r["created_at"] or ""),
+                ),
             ),
             (
                 "scanned_spot_days_cache",

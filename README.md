@@ -178,7 +178,7 @@ All historical Spot, Futures, and Expired F&O option candles, scanned trading da
    - `FYERS_REDIRECT_URI`: `https://your-vercel-app.vercel.app/api/fyers/callback`.
    - `APP_ACCESS_PIN`: Optional PIN to protect all `/api/*` routes (exempts `/api/health` and `/api/fyers/callback`).
 
-> **Note:** `vercel.json` (`excludeFiles`) and `.vercelignore` automatically strip heavy unused `fyers-apiv3` transitive packages (`sphinx`, `boto3`, `botocore`, `s3transfer`, `setuptools`), `openpyxl` (falls back to CSV), and local caches so `api/index.py` stays well under Vercel's 225 MB Lambda size limit. `backend/Dockerfile` and `backend/Procfile` are also included if you prefer splitting the backend onto Koyeb (`VITE_API_BASE_URL` + `CORS_ORIGINS`).
+> **Note:** `vercel.json` (`excludeFiles`) and `.vercelignore` automatically strip heavy unused `fyers-apiv3` transitive packages (`sphinx`, `boto3`, `botocore`, `s3transfer`, `setuptools`), `openpyxl` (falls back to CSV), and local caches so `api/index.py` stays well under Vercel's 225 MB Lambda size limit, and `FyersModel` writes logs to `tempfile.gettempdir() + "/"` (`/tmp/` on Vercel). `backend/Dockerfile` and `backend/Procfile` are also included if you prefer splitting the backend onto Koyeb (`VITE_API_BASE_URL` + `CORS_ORIGINS`).
 
 ### 3. One-Click Cache Upload (`pj_algo.db`) or CLI Sync to Turso
 1. Open the deployed app, enter your `APP_ACCESS_PIN` if prompted, and go to **Fyers & Manual**.

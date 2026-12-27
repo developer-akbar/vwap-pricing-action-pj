@@ -622,6 +622,7 @@ def import_sqlite_file(sqlite_path: str) -> dict[str, Any]:
     """Read cached tables from an uploaded local .db file and upsert into the active DB."""
     src = sqlite3.connect(sqlite_path)
     src.row_factory = sqlite3.Row
+    now_iso = datetime.now(timezone.utc).isoformat()
     imported_option_days = 0
     imported_spot_days = 0
     imported_expiries = 0
@@ -633,52 +634,74 @@ def import_sqlite_file(sqlite_path: str) -> dict[str, Any]:
 
         with get_conn() as dst:
             if "expired_fno_daily_cache" in tables:
-                rows = src.execute(
-                    "SELECT option_symbol, trade_date, candles_json, created_at FROM expired_fno_daily_cache"
-                ).fetchall()
-                for i in range(0, len(rows), 100):
-                    chunk = rows[i : i + 100]
+                raw_rows = src.execute("SELECT * FROM expired_fno_daily_cache").fetchall()
+                clean_rows: list[tuple[str, str, str, str, str]] = []
+                for r in raw_rows:
+                    keys = set(r.keys())
+                    opt_sym = str(r["option_symbol"] or "").strip() if "option_symbol" in keys else ""
+                    t_date = str(r["trade_date"] or "").strip() if "trade_date" in keys else ""
+                    if not opt_sym or not t_date:
+                        continue
+                    res = str((r["resolution"] if "resolution" in keys else None) or "5").strip() or "5"
+                    c_json = str((r["candles_json"] if "candles_json" in keys else None) or "[]")
+                    c_at = str((r["created_at"] if "created_at" in keys else None) or now_iso)
+                    clean_rows.append((opt_sym, res, t_date, c_json, c_at))
+                for i in range(0, len(clean_rows), 100):
                     dst.executemany(
                         """
                         INSERT OR REPLACE INTO expired_fno_daily_cache (
-                            option_symbol, trade_date, candles_json, created_at
-                        ) VALUES (?, ?, ?, ?)
+                            option_symbol, resolution, trade_date, candles_json, created_at
+                        ) VALUES (?, ?, ?, ?, ?)
                         """,
-                        [(r["option_symbol"], r["trade_date"], r["candles_json"], r["created_at"]) for r in chunk],
+                        clean_rows[i : i + 100],
                     )
-                imported_option_days = len(rows)
+                imported_option_days = len(clean_rows)
 
             if "scanned_spot_days_cache" in tables:
-                rows = src.execute(
-                    "SELECT underlying, trade_date, day_json, created_at FROM scanned_spot_days_cache"
-                ).fetchall()
-                for i in range(0, len(rows), 100):
-                    chunk = rows[i : i + 100]
+                raw_rows = src.execute("SELECT * FROM scanned_spot_days_cache").fetchall()
+                clean_spot: list[tuple[str, str, str, str]] = []
+                for r in raw_rows:
+                    keys = set(r.keys())
+                    und = str(r["underlying"] or "").strip() if "underlying" in keys else ""
+                    t_date = str(r["trade_date"] or "").strip() if "trade_date" in keys else ""
+                    if not und or not t_date:
+                        continue
+                    d_json = str((r["day_json"] if "day_json" in keys else None) or "{}")
+                    c_at = str((r["created_at"] if "created_at" in keys else None) or now_iso)
+                    clean_spot.append((und, t_date, d_json, c_at))
+                for i in range(0, len(clean_spot), 100):
                     dst.executemany(
                         """
                         INSERT OR REPLACE INTO scanned_spot_days_cache (
                             underlying, trade_date, day_json, created_at
                         ) VALUES (?, ?, ?, ?)
                         """,
-                        [(r["underlying"], r["trade_date"], r["day_json"], r["created_at"]) for r in chunk],
+                        clean_spot[i : i + 100],
                     )
-                imported_spot_days = len(rows)
+                imported_spot_days = len(clean_spot)
 
             if "expired_contracts_cache" in tables:
-                rows = src.execute(
-                    "SELECT underlying, expiry_date, contracts_json, created_at FROM expired_contracts_cache"
-                ).fetchall()
-                for i in range(0, len(rows), 100):
-                    chunk = rows[i : i + 100]
+                raw_rows = src.execute("SELECT * FROM expired_contracts_cache").fetchall()
+                clean_exp: list[tuple[str, str, str, str]] = []
+                for r in raw_rows:
+                    keys = set(r.keys())
+                    und = str(r["underlying"] or "").strip() if "underlying" in keys else ""
+                    e_date = str(r["expiry_date"] or "").strip() if "expiry_date" in keys else ""
+                    if not und or not e_date:
+                        continue
+                    c_json = str((r["contracts_json"] if "contracts_json" in keys else None) or "[]")
+                    c_at = str((r["created_at"] if "created_at" in keys else None) or now_iso)
+                    clean_exp.append((und, e_date, c_json, c_at))
+                for i in range(0, len(clean_exp), 100):
                     dst.executemany(
                         """
                         INSERT OR REPLACE INTO expired_contracts_cache (
                             underlying, expiry_date, contracts_json, created_at
                         ) VALUES (?, ?, ?, ?)
                         """,
-                        [(r["underlying"], r["expiry_date"], r["contracts_json"], r["created_at"]) for r in chunk],
+                        clean_exp[i : i + 100],
                     )
-                imported_expiries = len(rows)
+                imported_expiries = len(clean_exp)
     finally:
         src.close()
 
@@ -693,36 +716,60 @@ def import_sqlite_file(sqlite_path: str) -> dict[str, Any]:
 
 def import_cache_batch(table: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Upsert a JSON batch of cache rows into the active DB (Turso Cloud or local SQLite)."""
-    allowed = {
-        "expired_fno_daily_cache": (
-            """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if table == "expired_fno_daily_cache":
+        sql = """
             INSERT OR REPLACE INTO expired_fno_daily_cache (
-                option_symbol, trade_date, candles_json, created_at
-            ) VALUES (?, ?, ?, ?)
-            """,
-            lambda r: (r["option_symbol"], r["trade_date"], r["candles_json"], r.get("created_at") or datetime.now(timezone.utc).isoformat()),
-        ),
-        "scanned_spot_days_cache": (
-            """
+                option_symbol, resolution, trade_date, candles_json, created_at
+            ) VALUES (?, ?, ?, ?, ?)
+        """
+        mapped = [
+            (
+                str(r.get("option_symbol") or "").strip(),
+                str(r.get("resolution") or "5").strip() or "5",
+                str(r.get("trade_date") or "").strip(),
+                str(r.get("candles_json") or "[]"),
+                str(r.get("created_at") or now_iso),
+            )
+            for r in rows
+            if str(r.get("option_symbol") or "").strip() and str(r.get("trade_date") or "").strip()
+        ]
+    elif table == "scanned_spot_days_cache":
+        sql = """
             INSERT OR REPLACE INTO scanned_spot_days_cache (
                 underlying, trade_date, day_json, created_at
             ) VALUES (?, ?, ?, ?)
-            """,
-            lambda r: (r["underlying"], r["trade_date"], r["day_json"], r.get("created_at") or datetime.now(timezone.utc).isoformat()),
-        ),
-        "expired_contracts_cache": (
-            """
+        """
+        mapped = [
+            (
+                str(r.get("underlying") or "").strip(),
+                str(r.get("trade_date") or "").strip(),
+                str(r.get("day_json") or "{}"),
+                str(r.get("created_at") or now_iso),
+            )
+            for r in rows
+            if str(r.get("underlying") or "").strip() and str(r.get("trade_date") or "").strip()
+        ]
+    elif table == "expired_contracts_cache":
+        sql = """
             INSERT OR REPLACE INTO expired_contracts_cache (
                 underlying, expiry_date, contracts_json, created_at
             ) VALUES (?, ?, ?, ?)
-            """,
-            lambda r: (r["underlying"], r["expiry_date"], r["contracts_json"], r.get("created_at") or datetime.now(timezone.utc).isoformat()),
-        ),
-    }
-    if table not in allowed:
+        """
+        mapped = [
+            (
+                str(r.get("underlying") or "").strip(),
+                str(r.get("expiry_date") or "").strip(),
+                str(r.get("contracts_json") or "[]"),
+                str(r.get("created_at") or now_iso),
+            )
+            for r in rows
+            if str(r.get("underlying") or "").strip() and str(r.get("expiry_date") or "").strip()
+        ]
+    else:
         raise ValueError(f"Unsupported cache table: {table}")
-    sql, mapper = allowed[table]
-    if rows:
+
+    if mapped:
         with get_conn() as conn:
-            conn.executemany(sql, [mapper(r) for r in rows])
-    return {"table": table, "upserted": len(rows), "db_mode": get_db_mode()}
+            conn.executemany(sql, mapped)
+    return {"table": table, "upserted": len(mapped), "db_mode": get_db_mode()}

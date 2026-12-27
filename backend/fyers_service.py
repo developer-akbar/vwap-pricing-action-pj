@@ -87,7 +87,7 @@ def _build_fyers_client(app_id: str, access_token: str):
         client_id=app_id,
         is_async=False,
         token=access_token,
-        log_path=tempfile.gettempdir(),
+        log_path=tempfile.gettempdir().rstrip("/\\") + "/",
     )
 
 
