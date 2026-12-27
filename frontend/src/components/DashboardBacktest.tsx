@@ -25,6 +25,7 @@ interface Props {
   onParamsChange: (p: BacktestParams) => void;
   onRunBacktest: () => void;
   onViewOnChart: (trade: BacktestTrade) => void;
+  onOpenExpiredOptions?: () => void;
 }
 
 type FilterTab = 'ALL' | 'WIN' | 'LOSS' | 'CE' | 'PE';
@@ -48,6 +49,7 @@ export const DashboardBacktest: React.FC<Props> = ({
   onParamsChange,
   onRunBacktest,
   onViewOnChart,
+  onOpenExpiredOptions,
 }) => {
   const [filterTab, setFilterTab] = useState<FilterTab>('ALL');
   const [search, setSearch] = useState('');
@@ -154,36 +156,46 @@ export const DashboardBacktest: React.FC<Props> = ({
 
   return (
     <div className="space-y-5">
-      {/* Synthetic Preview Info Banner */}
-      <div className="flex items-center gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
-        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
-          PREVIEW
-        </span>
-        <span>
-          Simulated Synthetic Futures/Option Preview — For real historical NSE/BSE option contracts and live{' '}
-          <strong className="text-white">V5</strong> accuracy (<strong className="text-emerald-300">66.84% WR</strong>),
-          use the <strong className="text-cyan-300">Expired Options</strong> tab.
-        </span>
-      </div>
+      {/* Synthetic Preview Info Banner (hidden when real FYERS or cached option data is loaded) */}
+      {backtest?.data_source === 'DEMO_SYNTHETIC' && (
+        <div className="flex items-center gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+            PREVIEW
+          </span>
+          <span>
+            Simulated Synthetic Preview — Uses synthetic futures/option candles. For real historical NSE/BSE option
+            contracts and live V5 backtesting, open the{' '}
+            <button
+              type="button"
+              onClick={onOpenExpiredOptions}
+              className="font-semibold text-cyan-300 underline decoration-cyan-400/60 underline-offset-2 transition hover:text-cyan-200"
+            >
+              Expired Options
+            </button>{' '}
+            tab.
+          </span>
+        </div>
+      )}
 
       {/* Top Control Bar */}
       <div className="rounded-xl border border-gray-800 bg-[#111827] p-4 shadow-lg">
         <div className="flex flex-wrap items-end gap-3">
-          <div className="min-w-[200px]">
+          <div className="min-w-[240px]">
             <label className="mb-1 block text-xs font-medium text-gray-400">Strategy</label>
             <select
-              value={params.strategy_id ?? 'AG_VWAP_PA'}
+              value={params.strategy_id ?? 'OPTION_VWAP_V5'}
               onChange={(e) =>
                 onParamsChange({
                   ...params,
-                  strategy_id: e.target.value as 'AG_VWAP_PA' | 'CANDLE_8_V2' | 'OPTION_VWAP_V4',
+                  strategy_id: e.target.value as 'AG_VWAP_PA' | 'CANDLE_8_V2' | 'OPTION_VWAP_V4' | 'OPTION_VWAP_V5',
                 })
               }
               className="w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-sm font-semibold text-amber-400 focus:border-emerald-500 focus:outline-none"
             >
-              <option value="AG_VWAP_PA">PJ VWAP &amp; Price Action</option>
-              <option value="CANDLE_8_V2">8-Candle Reversal V2 (Confirmed)</option>
-              <option value="OPTION_VWAP_V4">Option VWAP V4 (Pure VWAP + V11 Bias)</option>
+              <option value="OPTION_VWAP_V5">AK Sniper VWAP (Real Cached Options)</option>
+              <option value="AG_VWAP_PA">PJ Futures VWAP &amp; Price Action (Experimental)</option>
+              <option value="CANDLE_8_V2">8 Candlestick Reversal V2 (Experimental)</option>
+              <option value="OPTION_VWAP_V4">Option VWAP V4 Legacy (Experimental)</option>
             </select>
           </div>
           <div className="min-w-[130px] flex-1">
@@ -300,17 +312,30 @@ export const DashboardBacktest: React.FC<Props> = ({
           </div>
         )}
         {backtest && (
-          <div className="mt-2.5 flex items-center gap-3 text-xs text-gray-400">
-            <span>
-              Dataset:{' '}
-              <span className="font-medium text-amber-400">
-                {backtest.data_source === 'FYERS_LIVE'
-                  ? 'Fyers API v3 Historical'
-                  : 'Built-in 1-Year Synthetic 5m IST Feed'}
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-gray-800/70 pt-2 text-xs text-gray-400">
+            <div className="flex items-center gap-3">
+              <span>
+                Dataset:{' '}
+                <span className="font-semibold text-cyan-300">
+                  {backtest.data_source === 'REAL_CACHED_OPTIONS'
+                    ? 'Real Cached Expired Options (0 API calls)'
+                    : backtest.data_source === 'FYERS_LIVE' || backtest.data_source === 'FYERS_CACHED'
+                      ? `Real FYERS 5m Historical Feed (${backtest.underlying})`
+                      : 'Built-in 1-Year Synthetic 5m IST Feed'}
+                </span>
               </span>
-            </span>
-            <span>•</span>
-            <span>{summary?.trading_days ?? 0} Trading Days</span>
+              <span>•</span>
+              <span>{summary?.trading_days ?? 0} Trading Days</span>
+            </div>
+            {params.strategy_id === 'OPTION_VWAP_V5' && (
+              <button
+                type="button"
+                onClick={onOpenExpiredOptions}
+                className="text-[11px] font-medium text-cyan-300 underline underline-offset-2 hover:text-cyan-200"
+              >
+                Open Full Expired Options Suite →
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -577,14 +602,19 @@ export const DashboardBacktest: React.FC<Props> = ({
                 <tr key={t.id} className="transition hover:bg-gray-800/40">
                   <td className="whitespace-nowrap px-3 py-2.5 font-mono text-gray-200">{t.date}</td>
                   <td className="whitespace-nowrap px-3 py-2.5">
-                    <span
-                      className={`rounded px-2 py-0.5 text-[11px] font-semibold ${t.side === 'CE'
-                        ? 'bg-emerald-500/15 text-emerald-400'
-                        : 'bg-rose-500/15 text-rose-400'
-                        }`}
-                    >
-                      {t.option_strike_label || `BUY ${t.side}`}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {t.option_strike_label && (
+                        <span className="font-mono font-bold text-gray-100">{t.option_strike_label}</span>
+                      )}
+                      <span
+                        className={`rounded px-2 py-0.5 text-[10px] font-semibold ${t.side === 'CE'
+                          ? 'bg-emerald-500/15 text-emerald-400'
+                          : 'bg-rose-500/15 text-rose-400'
+                          }`}
+                      >
+                        BUY {t.side}
+                      </span>
+                    </div>
                   </td>
                   <td className="px-3 py-2.5 text-gray-200">{t.trigger_setup}</td>
                   <td className="whitespace-nowrap px-3 py-2.5 font-mono text-gray-300">

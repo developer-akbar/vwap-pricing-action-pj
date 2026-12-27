@@ -25,13 +25,43 @@ interface Props {
 type ChartViewMode = 'OPTION' | 'FUTURES';
 
 function formatIstTime(t: Time): string {
-  if (typeof t !== 'number') return String(t);
+  if (typeof t !== 'number' || !Number.isFinite(t)) return '';
   return new Date(t * 1000).toLocaleTimeString('en-IN', {
     timeZone: 'Asia/Kolkata',
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
   });
+}
+
+function isValidEpoch(t: unknown): t is number {
+  return typeof t === 'number' && Number.isFinite(t) && t > 0;
+}
+
+function sanitizeTimeItems<T extends { time: unknown }>(items: T[]): (T & { time: UTCTimestamp })[] {
+  const map = new Map<number, T & { time: UTCTimestamp }>();
+  for (const item of items) {
+    if (isValidEpoch(item.time)) {
+      map.set(item.time, { ...item, time: item.time as UTCTimestamp });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => Number(a.time) - Number(b.time));
+}
+
+function sanitizeLinePoints(items: { time: unknown; value: unknown }[]): { time: UTCTimestamp; value: number }[] {
+  const map = new Map<number, { time: UTCTimestamp; value: number }>();
+  for (const item of items) {
+    if (isValidEpoch(item.time) && typeof item.value === 'number' && Number.isFinite(item.value)) {
+      map.set(item.time, { time: item.time as UTCTimestamp, value: item.value });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => Number(a.time) - Number(b.time));
+}
+
+function sanitizeMarkers(markers: SeriesMarker<Time>[]): SeriesMarker<Time>[] {
+  return markers
+    .filter((m) => isValidEpoch(m.time))
+    .sort((a, b) => Number(a.time) - Number(b.time));
 }
 
 export const ChartInspector: React.FC<Props> = ({
@@ -156,38 +186,47 @@ export const ChartInspector: React.FC<Props> = ({
         title: '13 EMA',
       });
 
-      candleSeries.setData(
+      const safeOptCandles = sanitizeTimeItems(
         optCandles.map((c) => ({
-          time: c.time as UTCTimestamp,
+          time: c.time,
           open: c.open,
           high: c.high,
           low: c.low,
           close: c.close,
         }))
       );
-      vwapSeries.setData(optCandles.map((c) => ({ time: c.time as UTCTimestamp, value: c.vwap })));
-      ema5Series.setData(optCandles.map((c) => ({ time: c.time as UTCTimestamp, value: c.ema_5 })));
-      ema13Series.setData(optCandles.map((c) => ({ time: c.time as UTCTimestamp, value: c.ema_13 })));
+      if (safeOptCandles.length > 0) {
+        candleSeries.setData(safeOptCandles);
+        vwapSeries.setData(sanitizeLinePoints(optCandles.map((c) => ({ time: c.time, value: c.vwap }))));
+        ema5Series.setData(sanitizeLinePoints(optCandles.map((c) => ({ time: c.time, value: c.ema_5 }))));
+        ema13Series.setData(sanitizeLinePoints(optCandles.map((c) => ({ time: c.time, value: c.ema_13 }))));
 
-      const markers: SeriesMarker<Time>[] = [];
-      for (const t of dayData.trades) {
-        markers.push({
-          time: t.entry_ts as UTCTimestamp,
-          position: 'belowBar',
-          color: '#10B981',
-          shape: 'arrowUp',
-          text: `BUY ${t.option_strike_label || t.side} @ ₹${t.option_entry ?? t.entry_spot}`,
-        });
-        markers.push({
-          time: t.exit_ts as UTCTimestamp,
-          position: 'aboveBar',
-          color: t.net_pnl >= 0 ? '#10B981' : '#F43F5E',
-          shape: 'circle',
-          text: `EXIT @ ₹${t.option_exit ?? t.exit_spot} (${t.exit_reason})`,
-        });
+        const markers: SeriesMarker<Time>[] = [];
+        for (const t of dayData.trades) {
+          if (isValidEpoch(t.entry_ts)) {
+            markers.push({
+              time: t.entry_ts as UTCTimestamp,
+              position: 'belowBar',
+              color: '#10B981',
+              shape: 'arrowUp',
+              text: `BUY ${t.option_strike_label || t.side} @ ₹${t.option_entry ?? t.entry_spot}`,
+            });
+          }
+          if (isValidEpoch(t.exit_ts)) {
+            markers.push({
+              time: t.exit_ts as UTCTimestamp,
+              position: 'aboveBar',
+              color: t.net_pnl >= 0 ? '#10B981' : '#F43F5E',
+              shape: 'circle',
+              text: `EXIT @ ₹${t.option_exit ?? t.exit_spot} (${t.exit_reason})`,
+            });
+          }
+        }
+        const safeMarkers = sanitizeMarkers(markers);
+        if (safeMarkers.length > 0) {
+          createSeriesMarkers(candleSeries, safeMarkers);
+        }
       }
-      markers.sort((a, b) => Number(a.time) - Number(b.time));
-      createSeriesMarkers(candleSeries, markers);
 
       if (activeTrade && activeTrade.option_entry != null) {
         candleSeries.createPriceLine({
@@ -242,59 +281,72 @@ export const ChartInspector: React.FC<Props> = ({
         title: '200 EMA',
       });
 
-      candleSeries.setData(
+      const safeFutCandles = sanitizeTimeItems(
         candles.map((c) => ({
-          time: c.time as UTCTimestamp,
+          time: c.time,
           open: c.open,
           high: c.high,
           low: c.low,
           close: c.close,
         }))
       );
-      vwapSeries.setData(candles.map((c) => ({ time: c.time as UTCTimestamp, value: c.vwap })));
-      ema13Series.setData(candles.map((c) => ({ time: c.time as UTCTimestamp, value: c.ema_13 })));
-      ema50Series.setData(candles.map((c) => ({ time: c.time as UTCTimestamp, value: c.ema_50 })));
-      ema200Series.setData(candles.map((c) => ({ time: c.time as UTCTimestamp, value: c.ema_200 })));
+      if (safeFutCandles.length > 0) {
+        candleSeries.setData(safeFutCandles);
+        vwapSeries.setData(sanitizeLinePoints(candles.map((c) => ({ time: c.time, value: c.vwap }))));
+        ema13Series.setData(sanitizeLinePoints(candles.map((c) => ({ time: c.time, value: c.ema_13 }))));
+        ema50Series.setData(sanitizeLinePoints(candles.map((c) => ({ time: c.time, value: c.ema_50 }))));
+        ema200Series.setData(sanitizeLinePoints(candles.map((c) => ({ time: c.time, value: c.ema_200 }))));
 
-      const markers: SeriesMarker<Time>[] = [];
-      for (const t of dayData.trades) {
-        markers.push({
-          time: t.entry_ts as UTCTimestamp,
-          position: t.side === 'CE' ? 'belowBar' : 'aboveBar',
-          color: t.side === 'CE' ? '#10B981' : '#F43F5E',
-          shape: t.side === 'CE' ? 'arrowUp' : 'arrowDown',
-          text: `BUY ${t.side} @ ${t.entry_spot}`,
-        });
-        markers.push({
-          time: t.exit_ts as UTCTimestamp,
-          position: t.side === 'CE' ? 'aboveBar' : 'belowBar',
-          color: t.net_pnl >= 0 ? '#10B981' : '#F43F5E',
-          shape: 'circle',
-          text: `EXIT (${t.exit_reason})`,
-        });
-      }
-      if (show8Patterns && dayData.candlestick_patterns) {
-        for (const p of dayData.candlestick_patterns.patterns) {
-          markers.push({
-            time: p.time as UTCTimestamp,
-            position: p.bias === 'BULLISH' ? 'belowBar' : 'aboveBar',
-            color: p.bias === 'BULLISH' ? '#2DD4BF' : '#FB7185',
-            shape: 'circle',
-            text: p.name,
-          });
+        const markers: SeriesMarker<Time>[] = [];
+        for (const t of dayData.trades) {
+          if (isValidEpoch(t.entry_ts)) {
+            markers.push({
+              time: t.entry_ts as UTCTimestamp,
+              position: t.side === 'CE' ? 'belowBar' : 'aboveBar',
+              color: t.side === 'CE' ? '#10B981' : '#F43F5E',
+              shape: t.side === 'CE' ? 'arrowUp' : 'arrowDown',
+              text: `BUY ${t.side} @ ${t.entry_spot}`,
+            });
+          }
+          if (isValidEpoch(t.exit_ts)) {
+            markers.push({
+              time: t.exit_ts as UTCTimestamp,
+              position: t.side === 'CE' ? 'aboveBar' : 'belowBar',
+              color: t.net_pnl >= 0 ? '#10B981' : '#F43F5E',
+              shape: 'circle',
+              text: `EXIT (${t.exit_reason})`,
+            });
+          }
         }
-        for (const cs of dayData.candlestick_patterns.confirmed_signals) {
-          markers.push({
-            time: cs.time as UTCTimestamp,
-            position: cs.side === 'CALL' ? 'belowBar' : 'aboveBar',
-            color: cs.side === 'CALL' ? '#22C55E' : '#EF4444',
-            shape: cs.side === 'CALL' ? 'arrowUp' : 'arrowDown',
-            text: `CONFIRMED ${cs.side} (${cs.pattern})`,
-          });
+        if (show8Patterns && dayData.candlestick_patterns) {
+          for (const p of dayData.candlestick_patterns.patterns) {
+            if (isValidEpoch(p.time)) {
+              markers.push({
+                time: p.time as UTCTimestamp,
+                position: p.bias === 'BULLISH' ? 'belowBar' : 'aboveBar',
+                color: p.bias === 'BULLISH' ? '#2DD4BF' : '#FB7185',
+                shape: 'circle',
+                text: p.name,
+              });
+            }
+          }
+          for (const cs of dayData.candlestick_patterns.confirmed_signals) {
+            if (isValidEpoch(cs.time)) {
+              markers.push({
+                time: cs.time as UTCTimestamp,
+                position: cs.side === 'CALL' ? 'belowBar' : 'aboveBar',
+                color: cs.side === 'CALL' ? '#22C55E' : '#EF4444',
+                shape: cs.side === 'CALL' ? 'arrowUp' : 'arrowDown',
+                text: `CONFIRMED ${cs.side} (${cs.pattern})`,
+              });
+            }
+          }
+        }
+        const safeMarkers = sanitizeMarkers(markers);
+        if (safeMarkers.length > 0) {
+          createSeriesMarkers(candleSeries, safeMarkers);
         }
       }
-      markers.sort((a, b) => Number(a.time) - Number(b.time));
-      createSeriesMarkers(candleSeries, markers);
 
       if (activeTrade) {
         candleSeries.createPriceLine({
@@ -336,8 +388,10 @@ export const ChartInspector: React.FC<Props> = ({
       lineWidth: 1,
       title: '%D',
     });
-    stochKSeries.setData(candles.map((c) => ({ time: c.time as UTCTimestamp, value: c.stoch_k })));
-    stochDSeries.setData(candles.map((c) => ({ time: c.time as UTCTimestamp, value: c.stoch_d })));
+    const safeStochK = sanitizeLinePoints(candles.map((c) => ({ time: c.time, value: c.stoch_k })));
+    const safeStochD = sanitizeLinePoints(candles.map((c) => ({ time: c.time, value: c.stoch_d })));
+    if (safeStochK.length > 0) stochKSeries.setData(safeStochK);
+    if (safeStochD.length > 0) stochDSeries.setData(safeStochD);
 
     stochKSeries.createPriceLine({
       price: 80,

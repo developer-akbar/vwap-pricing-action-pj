@@ -221,6 +221,14 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 PRIMARY KEY (underlying, trade_date)
             );
+
+            CREATE TABLE IF NOT EXISTS underlying_5m_cache (
+                symbol TEXT NOT NULL,
+                trade_date TEXT NOT NULL,
+                candles_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (symbol, trade_date)
+            );
             """
         )
 
@@ -773,3 +781,47 @@ def import_cache_batch(table: str, rows: list[dict[str, Any]]) -> dict[str, Any]
         with get_conn() as conn:
             conn.executemany(sql, mapped)
     return {"table": table, "upserted": len(mapped), "db_mode": get_db_mode()}
+
+
+def get_cached_underlying_5m(symbol: str, start_date: str, end_date: str) -> list[list[Any]]:
+    """Return cached [epoch, open, high, low, close, volume] rows for symbol in [start_date, end_date]."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT candles_json FROM underlying_5m_cache
+            WHERE symbol = ? AND trade_date >= ? AND trade_date <= ?
+            ORDER BY trade_date ASC
+            """,
+            (symbol, start_date, end_date),
+        ).fetchall()
+    candles: list[list[Any]] = []
+    for r in rows:
+        try:
+            candles.extend(json.loads(r["candles_json"]))
+        except Exception:
+            continue
+    return candles
+
+
+def save_cached_underlying_5m(symbol: str, grouped_by_date: dict[str, list[list[Any]]]) -> None:
+    """Persist 5m underlying candles grouped by YYYY-MM-DD in SQLite/Turso."""
+    if not grouped_by_date:
+        return
+    now_iso = datetime.now(timezone.utc).isoformat()
+    items = [
+        (symbol, d_str, json.dumps(rows), now_iso)
+        for d_str, rows in grouped_by_date.items()
+        if rows
+    ]
+    if not items:
+        return
+    with get_conn() as conn:
+        for i in range(0, len(items), 100):
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO underlying_5m_cache (
+                    symbol, trade_date, candles_json, created_at
+                ) VALUES (?, ?, ?, ?)
+                """,
+                items[i : i + 100],
+            )

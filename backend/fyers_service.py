@@ -14,11 +14,13 @@ import requests
 from database import (
     close_live_trade,
     get_cached_option_candles,
+    get_cached_underlying_5m,
     get_fyers_config,
     get_open_live_trades,
     insert_live_trade,
     list_live_trades,
     save_cached_option_candles,
+    save_cached_underlying_5m,
     save_fyers_token,
     update_live_trade_trailing_sl,
 )
@@ -167,11 +169,38 @@ def fetch_1y_historical_candles(
     end_date: str | None = None,
     progress_cb: Any = None,
 ) -> tuple[pd.DataFrame, str]:
-    """Fetch 365 days of 5-minute candles in 60-day chunks from Fyers, or fallback to synthetic."""
+    """Fetch 5-minute historical candles from SQLite/Turso cache or FYERS (<=80d chunks), else synthetic fallback."""
     if not underlying:
         underlying = get_current_nifty_futures_symbol()
+
+    end_dt = (
+        datetime.strptime(end_date, "%Y-%m-%d").date()
+        if end_date
+        else datetime.now(IST).date()
+    )
+    start_dt = (
+        datetime.strptime(start_date, "%Y-%m-%d").date()
+        if start_date
+        else end_dt - timedelta(days=365)
+    )
+    start_str = start_dt.strftime("%Y-%m-%d")
+    end_str = end_dt.strftime("%Y-%m-%d")
+
+    cached_rows = get_cached_underlying_5m(underlying, start_str, end_str)
     cfg = get_fyers_config()
     has_token = bool(cfg.get("app_id") and cfg.get("access_token"))
+
+    # Use cached real candles if available (0 API calls), unless FYERS is connected and cache is sparse (<150 bars for >=10d)
+    total_days = max(1, (end_dt - start_dt).days + 1)
+    min_expected_bars = 150 if total_days >= 10 else 20
+    if len(cached_rows) >= min_expected_bars or (cached_rows and not has_token):
+        df = pd.DataFrame(
+            cached_rows,
+            columns=["epoch", "open", "high", "low", "close", "volume"],
+        )
+        df["timestamp"] = pd.to_datetime(df["epoch"], unit="s", utc=True).dt.tz_convert(IST)
+        df = df[["timestamp", "open", "high", "low", "close", "volume"]].drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
+        return df, "FYERS_CACHED"
 
     if not has_token:
         df = generate_synthetic_1y_data(underlying=underlying)
@@ -179,19 +208,7 @@ def fetch_1y_historical_candles(
 
     try:
         client = _build_fyers_client(cfg["app_id"], cfg["access_token"])
-        end_dt = (
-            datetime.strptime(end_date, "%Y-%m-%d").date()
-            if end_date
-            else datetime.now(IST).date()
-        )
-        start_dt = (
-            datetime.strptime(start_date, "%Y-%m-%d").date()
-            if start_date
-            else end_dt - timedelta(days=365)
-        )
-
-        total_days = max(1, (end_dt - start_dt).days + 1)
-        total_chunks = max(1, (total_days + 59) // 60)
+        total_chunks = max(1, (total_days + 79) // 80)
         all_candles: list[list[Any]] = []
         chunk_start = start_dt
         chunk_idx = 0
@@ -199,7 +216,7 @@ def fetch_1y_historical_candles(
             chunk_idx += 1
             if progress_cb is not None:
                 progress_cb(chunk_idx, total_chunks)
-            chunk_end = min(chunk_start + timedelta(days=59), end_dt)
+            chunk_end = min(chunk_start + timedelta(days=79), end_dt)
             payload = {
                 "symbol": underlying,
                 "resolution": "5",
@@ -216,7 +233,7 @@ def fetch_1y_historical_candles(
 
             chunk_start = chunk_end + timedelta(days=1)
             if chunk_start <= end_dt:
-                time_mod.sleep(1.3)  # Respect Fyers 50 req/min rate limit
+                time_mod.sleep(1.0)
 
         if not all_candles:
             df = generate_synthetic_1y_data(underlying=underlying)
@@ -227,9 +244,24 @@ def fetch_1y_historical_candles(
             columns=["epoch", "open", "high", "low", "close", "volume"],
         )
         df["timestamp"] = pd.to_datetime(df["epoch"], unit="s", utc=True).dt.tz_convert(IST)
-        df = df[["timestamp", "open", "high", "low", "close", "volume"]].drop_duplicates("timestamp")
+        df = df[["timestamp", "open", "high", "low", "close", "volume"]].drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
+
+        # Cache by IST trade_date so repeat runs make 0 API calls
+        grouped: dict[str, list[list[Any]]] = {}
+        for c_row in all_candles:
+            d_str = datetime.fromtimestamp(int(c_row[0]), tz=IST).strftime("%Y-%m-%d")
+            grouped.setdefault(d_str, []).append(c_row)
+        save_cached_underlying_5m(underlying, grouped)
         return df, "FYERS_LIVE"
     except Exception:
+        if cached_rows:
+            df = pd.DataFrame(
+                cached_rows,
+                columns=["epoch", "open", "high", "low", "close", "volume"],
+            )
+            df["timestamp"] = pd.to_datetime(df["epoch"], unit="s", utc=True).dt.tz_convert(IST)
+            df = df[["timestamp", "open", "high", "low", "close", "volume"]].drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
+            return df, "FYERS_CACHED"
         df = generate_synthetic_1y_data(underlying=underlying)
         return df, "DEMO_SYNTHETIC"
 

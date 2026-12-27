@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from candlestick_patterns import detect_8_candlestick_patterns, run_8_pattern_v2_backtest
 from expired_options_service import (
+    compute_v4_option_indicators,
     fetch_expired_contracts_v3,
     fetch_expiry_dates_v3,
     get_expired_quota_status,
@@ -28,6 +29,7 @@ from expired_options_service import (
 )
 from option_vwap_v4 import run_option_vwap_v4_backtest
 from database import (
+    get_cached_expired_daily,
     get_cached_option_candles,
     get_db_stats,
     get_fyers_config,
@@ -124,7 +126,7 @@ class BacktestRequest(BaseModel):
     lot_size: int = Field(default=65, ge=1)
     atm_delta: float = Field(default=0.50, gt=0.1, le=1.0)
     round_trip_cost: float = Field(default=65.0, ge=0)
-    strategy_id: str = Field(default="AG_VWAP_PA", pattern="^(AG_VWAP_PA|CANDLE_8_V2|OPTION_VWAP_V4)$")
+    strategy_id: str = Field(default="OPTION_VWAP_V5", pattern="^(AG_VWAP_PA|CANDLE_8_V2|OPTION_VWAP_V4|OPTION_VWAP_V5)$")
     start_date: str | None = None
     end_date: str | None = None
 
@@ -223,6 +225,168 @@ def _execute_backtest_sync(req: BacktestRequest, job_id: str | None = None) -> d
             _BACKTEST_JOB["percent"] = max(0, min(100, pct))
             _BACKTEST_JOB["message"] = msg
 
+    if req.strategy_id == "OPTION_VWAP_V5":
+        _set_prog(15, "Loading cached scanned days (0 API calls)...")
+        spot_idx = "BSE:SENSEX-INDEX" if "SENSEX" in req.underlying.upper() else "NSE:NIFTY50-INDEX"
+        scan_from = req.start_date or "2026-01-01"
+        scan_to = req.end_date or datetime.now(IST).strftime("%Y-%m-%d")
+        scan_res = scan_trading_days_v3(
+            spot_idx,
+            scan_from,
+            scan_to,
+            direction_mode="VWAP_MORNING_BO",
+            strike_offset=0,
+        )
+        cached_days = [
+            d for d in (scan_res.get("days") or [])
+            if d.get("ce_cached") or d.get("pe_cached") or d.get("is_active")
+        ]
+        _set_prog(45, f"Running PJ Option VWAP V5 on {len(cached_days)} cached days...")
+        batch = run_expired_batch_backtest(
+            {
+                "underlying": spot_idx,
+                "resolution": "5",
+                "days": cached_days,
+                "side_mode": "V11_GUIDED",
+                "plan_mode": "PRIME",
+                "skip_neutral_days": True,
+                "max_uncached_calls": 0,
+                "params": {
+                    "start_hour": 9,
+                    "start_min": 19,
+                    "end_hour": 11,
+                    "end_min": 30,
+                    "max_trades_per_day": 2,
+                    "stop_after_first_win": True,
+                    "rr_ratio": 1.3,
+                    "be_trigger_r": 1.0,
+                    "vwap_body_pct": 0.40,
+                    "close_top_pct": 0.40,
+                    "min_sl_pts": 6.0,
+                    "max_sl_pts": 21.0,
+                    "allow_wick_vwap_cut": True,
+                    "require_futures_vwap": True,
+                    "futures_vwap_mode": "SIDE",
+                    "require_spot_or_breakout": False,
+                    "book_partial_at_1r": False,
+                    "lock_half_r_at_1r": False,
+                    "lot_size": req.lot_size,
+                },
+            }
+        )
+        b_trades = batch.get("trades") or []
+        b_sum = batch.get("summary") or {}
+        sorted_trades = sorted(b_trades, key=lambda t: f"{t.get('date', '')} {t.get('entry_time', '')}")
+
+        eq = float(req.capital)
+        peak = eq
+        max_dd = 0.0
+        daily_map: dict[str, float] = {}
+        monthly_map: dict[str, float] = {}
+        mapped_trades: list[dict[str, Any]] = []
+
+        for idx_t, t in enumerate(sorted_trades, start=1):
+            pnl = float(t.get("pnl") or 0.0)
+            d_str = str(t.get("date") or "")
+            e_time_str = str(t.get("entry_time") or "09:19")
+            x_time_str = str(t.get("exit_time") or "15:15")
+            try:
+                e_ts = int(datetime.strptime(f"{d_str} {e_time_str[:5]}", "%Y-%m-%d %H:%M").replace(tzinfo=IST).timestamp())
+            except Exception:
+                e_ts = 0
+            try:
+                x_ts = int(datetime.strptime(f"{d_str} {x_time_str[:5]}", "%Y-%m-%d %H:%M").replace(tzinfo=IST).timestamp())
+            except Exception:
+                x_ts = e_ts
+            daily_map[d_str] = daily_map.get(d_str, 0.0) + pnl
+            ym = d_str[:7]
+            if ym:
+                monthly_map[ym] = monthly_map.get(ym, 0.0) + pnl
+            mapped_trades.append(
+                {
+                    "id": idx_t,
+                    "date": d_str,
+                    "side": str(t.get("option_type") or "CE"),
+                    "option_symbol": str(t.get("option_symbol") or ""),
+                    "option_strike_label": f"{t.get('strike')} {t.get('option_type')}" if t.get("strike") else f"BUY {t.get('option_type', 'CE')}",
+                    "option_data_source": "EXPIRED_FNO_CACHE",
+                    "trigger_setup": f"V5 {t.get('setup', 'VWAP Cut')}",
+                    "gap_pct": 0.0,
+                    "gap_type": "V5 Real Opt",
+                    "entry_time": f"{d_str} {e_time_str}",
+                    "entry_ts": e_ts,
+                    "entry_spot": float(t.get("entry_price") or 0.0),
+                    "entry_option_price": float(t.get("entry_price") or 0.0),
+                    "option_entry": float(t.get("entry_price") or 0.0),
+                    "option_sl": float(t.get("sl_price") or 0.0),
+                    "option_target": float(t.get("target_price") or 0.0),
+                    "option_exit": float(t.get("exit_price") or 0.0),
+                    "sl_spot": float(t.get("sl_price") or 0.0),
+                    "trailing_sl_spot": float(t.get("sl_price") or 0.0),
+                    "target_spot": float(t.get("target_price") or 0.0),
+                    "exit_time": f"{d_str} {x_time_str}",
+                    "exit_ts": x_ts,
+                    "exit_spot": float(t.get("exit_price") or 0.0),
+                    "exit_option_price": float(t.get("exit_price") or 0.0),
+                    "exit_reason": str(t.get("exit_reason") or ""),
+                    "lot_size": req.lot_size,
+                    "gross_pnl": round(pnl, 2),
+                    "costs": 0.0,
+                    "net_pnl": round(pnl, 2),
+                    "sl_method": "V5 Option SL [6,21]",
+                }
+            )
+
+        equity_curve: list[dict[str, Any]] = []
+        for d_str in sorted(daily_map.keys()):
+            dpnl = round(daily_map[d_str], 2)
+            eq = round(eq + dpnl, 2)
+            peak = max(peak, eq)
+            dd = round(peak - eq, 2)
+            max_dd = max(max_dd, dd)
+            equity_curve.append({"date": d_str, "equity": eq, "daily_pnl": dpnl, "drawdown": dd})
+
+        monthly_pnl = [{"month": m, "pnl": round(v, 2)} for m, v in sorted(monthly_map.items())]
+        net_pnl = round(float(b_sum.get("net_pnl") or 0.0), 2)
+        final_cap = round(float(req.capital) + net_pnl, 2)
+        trading_days = len(daily_map)
+        summary = {
+            "initial_capital": round(float(req.capital), 2),
+            "final_capital": final_cap,
+            "net_pnl": net_pnl,
+            "net_pnl_pct": round((net_pnl / float(req.capital)) * 100.0, 2) if req.capital else 0.0,
+            "win_rate": float(b_sum.get("win_rate") or 0.0),
+            "profit_factor": float(b_sum.get("profit_factor") or 0.0),
+            "max_drawdown": round(float(b_sum.get("max_drawdown") or max_dd), 2),
+            "max_drawdown_pct": round((float(b_sum.get("max_drawdown") or max_dd) / float(req.capital)) * 100.0, 2) if req.capital else 0.0,
+            "total_trades": int(b_sum.get("total_trades") or len(mapped_trades)),
+            "winning_trades": int(b_sum.get("winning_trades") or 0),
+            "losing_trades": int(b_sum.get("losing_trades") or 0),
+            "avg_daily_pnl": round(net_pnl / max(1, trading_days), 2),
+            "trading_days": trading_days,
+        }
+        data_source = "REAL_CACHED_OPTIONS"
+        run_id = save_backtest_run(
+            underlying=req.underlying,
+            data_source=data_source,
+            params=req.model_dump(),
+            summary=summary,
+            equity_curve=equity_curve,
+            monthly_pnl=monthly_pnl,
+            trades=mapped_trades,
+        )
+        _set_prog(100, "Backtest completed")
+        return {
+            "run_id": run_id,
+            "underlying": req.underlying,
+            "data_source": data_source,
+            "params": req.model_dump(),
+            "summary": summary,
+            "equity_curve": equity_curve,
+            "monthly_pnl": monthly_pnl,
+            "trades": mapped_trades,
+        }
+
     _set_prog(5, "Fetching Futures data...")
     df, data_source = fetch_1y_historical_candles(
         underlying=req.underlying,
@@ -304,7 +468,7 @@ def _execute_backtest_sync(req: BacktestRequest, job_id: str | None = None) -> d
                 f"Scanning Option VWAP V4 (Day {d}/{tot}, {opt_fetch_count['n']} contracts)...",
             ),
         )
-    else:
+    elif req.strategy_id == "AG_VWAP_PA":
         result = run_backtest(
             df,
             config,
@@ -315,6 +479,8 @@ def _execute_backtest_sync(req: BacktestRequest, job_id: str | None = None) -> d
                 f"Scanning & Fetching Options (Day {d}/{tot}, {opt_fetch_count['n']} contracts)...",
             ),
         )
+    else:
+        raise HTTPException(status_code=400, detail=f"Unsupported strategy_id: {req.strategy_id}")
     run_id = save_backtest_run(
         underlying=req.underlying,
         data_source=data_source,
@@ -475,31 +641,54 @@ def get_day_candles(
                     option_data_source = cached_db["data_source"]
                     option_candles = cached_db["candles"]
                 else:
-                    fyers_client = get_fyers_client_if_connected()
-                    atm_strike = int(t0.get("atm_strike") or round(t0["entry_spot"] / 50) * 50)
-                    _, opt_df, option_data_source = fetch_option_candles_for_signal(
-                        trade_date=date,
-                        atm_spot_strike=atm_strike,
-                        side=t0["side"],
-                        futures_day_df=day_df,
-                        fyers=fyers_client,
-                    )
-                    _OPTION_CANDLE_CACHE[(date, option_symbol)] = (opt_df, option_data_source)
-                    for _, orow in opt_df.iterrows():
-                        option_candles.append(
-                            {
-                                "time": int(orow["timestamp"].timestamp()),
-                                "time_str": orow["time_str"],
-                                "open": round(float(orow["open"]), 2),
-                                "high": round(float(orow["high"]), 2),
-                                "low": round(float(orow["low"]), 2),
-                                "close": round(float(orow["close"]), 2),
-                                "volume": int(orow["volume"]),
-                                "vwap": round(float(orow["vwap"]), 2),
-                                "ema_5": round(float(orow["ema_5"]), 2),
-                                "ema_13": round(float(orow["ema_13"]), 2),
-                            }
+                    exp_daily = get_cached_expired_daily(option_symbol, "5", date)
+                    if exp_daily:
+                        opt_df = compute_v4_option_indicators(exp_daily)
+                        if not opt_df.empty:
+                            opt_df["ema_5"] = opt_df["close"].ewm(span=5, adjust=False).mean()
+                            opt_df["ema_13"] = opt_df["close"].ewm(span=13, adjust=False).mean()
+                            option_data_source = "EXPIRED_FNO_CACHE"
+                            for _, orow in opt_df.iterrows():
+                                option_candles.append(
+                                    {
+                                        "time": int(orow["timestamp"].timestamp()),
+                                        "time_str": orow["timestamp"].strftime("%H:%M"),
+                                        "open": round(float(orow["open"]), 2),
+                                        "high": round(float(orow["high"]), 2),
+                                        "low": round(float(orow["low"]), 2),
+                                        "close": round(float(orow["close"]), 2),
+                                        "volume": int(orow.get("volume", 0) or 0),
+                                        "vwap": round(float(orow.get("opt_vwap", orow["close"])), 2),
+                                        "ema_5": round(float(orow["ema_5"]), 2),
+                                        "ema_13": round(float(orow["ema_13"]), 2),
+                                    }
+                                )
+                    if not option_candles:
+                        fyers_client = get_fyers_client_if_connected()
+                        atm_strike = int(t0.get("atm_strike") or round(t0["entry_spot"] / 50) * 50)
+                        _, opt_df, option_data_source = fetch_option_candles_for_signal(
+                            trade_date=date,
+                            atm_spot_strike=atm_strike,
+                            side=t0["side"],
+                            futures_day_df=day_df,
+                            fyers=fyers_client,
                         )
+                        _OPTION_CANDLE_CACHE[(date, option_symbol)] = (opt_df, option_data_source)
+                        for _, orow in opt_df.iterrows():
+                            option_candles.append(
+                                {
+                                    "time": int(orow["timestamp"].timestamp()),
+                                    "time_str": orow["time_str"],
+                                    "open": round(float(orow["open"]), 2),
+                                    "high": round(float(orow["high"]), 2),
+                                    "low": round(float(orow["low"]), 2),
+                                    "close": round(float(orow["close"]), 2),
+                                    "volume": int(orow["volume"]),
+                                    "vwap": round(float(orow["vwap"]), 2),
+                                    "ema_5": round(float(orow["ema_5"]), 2),
+                                    "ema_13": round(float(orow["ema_13"]), 2),
+                                }
+                            )
 
     pattern_analysis = detect_8_candlestick_patterns(day_df)
 

@@ -1,5 +1,5 @@
 //@version=6
-indicator("PJ Option VWAP V11 Buyer V5", shorttitle="PJ Opt VWAP V5", overlay=true, max_labels_count=400, max_lines_count=200, max_boxes_count=200)
+indicator("AK Sniper VWAP", shorttitle="AK Sniper", overlay=true, max_labels_count=400, max_lines_count=200, max_boxes_count=200)
 
 // ============================================================================
 // V4 Upgrades over V3 (for NIFTY CE / PE Option Strike 5m charts):

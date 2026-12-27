@@ -28,6 +28,40 @@ import type {
 
 type PageId = 'DASHBOARD' | 'CHART' | 'EXPIRED_BT' | 'SCANNER' | 'SETUP';
 
+class ChartErrorBoundary extends React.Component<
+  { children: React.ReactNode; onReset: () => void },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode; onReset: () => void }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Unexpected chart error' };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="rounded-xl border border-rose-500/40 bg-[#111827] p-6 text-center">
+          <div className="text-sm font-bold text-rose-300">Chart Inspector Recovery</div>
+          <p className="mt-1 text-xs text-gray-400">{this.state.message}</p>
+          <button
+            type="button"
+            onClick={() => {
+              this.setState({ hasError: false, message: '' });
+              this.props.onReset();
+            }}
+            className="mt-4 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-gray-950 hover:bg-emerald-400"
+          >
+            Return to Backtest Lab
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 function isIndianMarketOpenIst(): boolean {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Kolkata',
@@ -65,7 +99,7 @@ export function App() {
     lot_size: 65,
     atm_delta: 0.5,
     round_trip_cost: 65,
-    strategy_id: 'AG_VWAP_PA',
+    strategy_id: 'OPTION_VWAP_V5',
     start_date: null,
     end_date: null,
   });
@@ -244,119 +278,125 @@ export function App() {
 
       {/* Main Content */}
       <div className="flex flex-1 flex-col overflow-hidden">
-        {/* Top Status Bar */}
-        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-gray-800 bg-[#111827]/90 px-6 py-3">
-          <div>
-            <h1 className="text-base font-bold text-white">
-              AK Algo — VWAP &amp; Price Action Studio
-            </h1>
-            <p className="text-xs text-gray-400">
-              Intraday Indian Index Options • Fyers API v3 • 1-Year Backtester
-            </p>
+        {/* Top Status Bar (2 Clean Rows) */}
+        <header className="space-y-2.5 border-b border-gray-800 bg-[#111827]/95 px-6 py-3">
+          {/* Row 1: Brand Title + Live Market Ticker Strip + Market Open/Closed Pill */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="shrink-0">
+              <h1 className="text-base font-bold tracking-tight text-white">
+                AK Algo — VWAP &amp; Price Action Studio
+              </h1>
+              <p className="text-[11px] text-gray-400">
+                Intraday Indian Index Options • Fyers API v3 • 1-Year Backtester
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              {liveHeader && liveHeader.items.some((q) => q.ltp > 0) && (
+                <div className="flex items-center gap-3 overflow-x-auto whitespace-nowrap rounded-xl border border-gray-800 bg-[#0B0F19] px-3.5 py-1.5">
+                  {liveHeader.items.map((q) => {
+                    const isUp = q.change >= 0;
+                    return (
+                      <div
+                        key={q.symbol}
+                        className="flex shrink-0 items-center gap-2 whitespace-nowrap border-r border-gray-800 pr-3 last:border-r-0 last:pr-0 text-xs tabular-nums"
+                        title={`${q.symbol} • Updated ${liveHeader.updated_at}`}
+                      >
+                        <span className="font-semibold text-gray-300">{q.label}</span>
+                        <span className="font-mono font-bold text-white">
+                          {q.ltp.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                            isUp ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'
+                          }`}
+                        >
+                          {isUp ? '+' : ''}{q.change.toFixed(2)} ({isUp ? '+' : ''}{q.change_pct.toFixed(2)}%)
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {(() => {
+                const isMarketOpen = liveHeader?.is_market_hours ?? isIndianMarketOpenIst();
+                return (
+                  <span
+                    title="NSE / BSE Market Hours: Mon–Fri 09:15–15:30 IST"
+                    className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-[11px] font-bold tracking-wide ${
+                      isMarketOpen
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-amber-500/30 bg-slate-800/80 text-amber-300'
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        isMarketOpen ? 'animate-pulse bg-emerald-400' : 'bg-amber-400'
+                      }`}
+                    />
+                    {isMarketOpen ? 'MARKET OPEN' : 'MARKET CLOSED'}
+                  </span>
+                );
+              })()}
+            </div>
           </div>
 
-          {/* Live Market Ticker Strip */}
-          {liveHeader && liveHeader.items.some((q) => q.ltp > 0) && (
-            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-gray-800 bg-[#0B0F19] px-3 py-1.5">
-              {liveHeader.items.map((q) => {
-                const isUp = q.change >= 0;
-                return (
-                  <div
-                    key={q.symbol}
-                    className="flex items-center gap-2 border-r border-gray-800 pr-2.5 last:border-r-0 last:pr-0 text-xs"
-                    title={`${q.symbol} • Updated ${liveHeader.updated_at}`}
-                  >
-                    <span className="font-semibold text-gray-300">{q.label}</span>
-                    <span className="font-mono font-bold text-white">
-                      {q.ltp.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </span>
-                    <span
-                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-                        isUp ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'
+          {/* Row 2: Compact Control Strip (Right-Aligned) */}
+          <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-gray-800/80 pt-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {/* Underlying Selector */}
+              <select
+                value={underlying}
+                onChange={(e) => handleUnderlyingChange(e.target.value as UnderlyingSymbol)}
+                className="h-8 rounded-lg border border-gray-700 bg-[#0B0F19] px-3 text-xs font-semibold text-gray-100 focus:border-emerald-500 focus:outline-none"
+              >
+                <option value={activeFuturesSymbol}>
+                  {activeFuturesSymbol.replace('NSE:', '')} (Futures • True Vol)
+                </option>
+                <option value="NSE:NIFTY50-INDEX">NIFTY 50 (Spot)</option>
+                <option value="NSE:BANKNIFTY-INDEX">BANKNIFTY (Spot)</option>
+              </select>
+
+              {/* PAPER vs LIVE Switch + Safety Badge */}
+              <div className="flex h-8 items-center gap-2">
+                <div className="flex h-8 items-center rounded-lg border border-gray-700 bg-[#0B0F19] p-0.5 text-xs">
+                  <button
+                    onClick={() => handleModeToggle('PAPER')}
+                    title="PAPER (Simulated): No real orders are sent to FYERS"
+                    className={`h-full rounded-md px-3 font-semibold transition ${mode === 'PAPER'
+                      ? 'bg-emerald-500 text-gray-950'
+                      : 'text-gray-400 hover:text-gray-200'
                       }`}
-                    >
-                      {isUp ? '+' : ''}{q.change.toFixed(2)} ({isUp ? '+' : ''}{q.change_pct.toFixed(2)}%)
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Global Market Open / Closed Pill */}
-          {(() => {
-            const isMarketOpen = liveHeader?.is_market_hours ?? isIndianMarketOpenIst();
-            return (
-              <span
-                title="NSE / BSE Market Hours: Mon–Fri 09:15–15:30 IST"
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold tracking-wide ${
-                  isMarketOpen
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                    : 'border-amber-500/30 bg-slate-800/80 text-amber-300'
-                }`}
-              >
+                  >
+                    PAPER
+                  </button>
+                  <button
+                    onClick={() => handleModeToggle('LIVE')}
+                    title="LIVE (Real FYERS Orders): Sends real intraday orders to FYERS"
+                    className={`h-full rounded-md px-3 font-semibold transition ${mode === 'LIVE' ? 'bg-rose-500 text-white' : 'text-gray-400 hover:text-gray-200'
+                      }`}
+                  >
+                    LIVE
+                  </button>
+                </div>
                 <span
-                  className={`h-2 w-2 rounded-full ${
-                    isMarketOpen ? 'animate-pulse bg-emerald-400' : 'bg-amber-400'
+                  title={mode === 'LIVE' ? 'Real intraday orders armed on FYERS' : 'Simulated execution only — no real orders'}
+                  className={`inline-flex h-8 items-center whitespace-nowrap rounded-lg border px-2.5 text-[11px] font-semibold ${
+                    mode === 'LIVE'
+                      ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+                      : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
                   }`}
-                />
-                {isMarketOpen ? 'MARKET OPEN' : 'MARKET CLOSED'}
-              </span>
-            );
-          })()}
-
-          <div className="flex flex-wrap items-center gap-3">
-            {/* Underlying Selector */}
-            <select
-              value={underlying}
-              onChange={(e) => handleUnderlyingChange(e.target.value as UnderlyingSymbol)}
-              className="rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-1.5 text-xs font-semibold text-gray-100 focus:border-emerald-500 focus:outline-none"
-            >
-              <option value={activeFuturesSymbol}>
-                {activeFuturesSymbol.replace('NSE:', '')} (Futures • True Vol)
-              </option>
-              <option value="NSE:NIFTY50-INDEX">NIFTY 50 (Spot)</option>
-              <option value="NSE:BANKNIFTY-INDEX">BANKNIFTY (Spot)</option>
-            </select>
-
-            {/* PAPER vs LIVE Switch */}
-            <div className="flex items-center gap-2">
-              <div className="flex rounded-lg border border-gray-700 bg-[#0B0F19] p-0.5 text-xs">
-                <button
-                  onClick={() => handleModeToggle('PAPER')}
-                  title="PAPER (Simulated): No real orders are sent to FYERS"
-                  className={`rounded-md px-3 py-1 font-semibold transition ${mode === 'PAPER'
-                    ? 'bg-emerald-500 text-gray-950'
-                    : 'text-gray-400 hover:text-gray-200'
-                    }`}
                 >
-                  PAPER
-                </button>
-                <button
-                  onClick={() => handleModeToggle('LIVE')}
-                  title="LIVE (Real FYERS Orders): Sends real intraday orders to FYERS"
-                  className={`rounded-md px-3 py-1 font-semibold transition ${mode === 'LIVE' ? 'bg-rose-500 text-white' : 'text-gray-400 hover:text-gray-200'
-                    }`}
-                >
-                  LIVE
-                </button>
+                  {mode === 'LIVE' ? 'LIVE (Real FYERS Orders)' : 'PAPER (Simulated)'}
+                </span>
               </div>
-              <span
-                title={mode === 'LIVE' ? 'Real intraday orders armed on FYERS' : 'Simulated execution only — no real orders'}
-                className={`rounded-md border px-2 py-1 text-[10px] font-semibold ${
-                  mode === 'LIVE'
-                    ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
-                    : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                }`}
-              >
-                {mode === 'LIVE' ? 'LIVE (Real FYERS Orders)' : 'PAPER (Simulated)'}
-              </span>
             </div>
 
             {/* Fyers Connection Badge */}
             <button
               onClick={() => setPage('SETUP')}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${fyersStatus?.has_token
+              className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-xs font-medium transition ${fyersStatus?.has_token
                 ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
                 : 'border-amber-500/40 bg-amber-500/10 text-amber-400'
                 }`}
@@ -388,16 +428,19 @@ export function App() {
               onParamsChange={setParams}
               onRunBacktest={handleRunBacktest}
               onViewOnChart={handleViewOnChart}
+              onOpenExpiredOptions={() => setPage('EXPIRED_BT')}
             />
           )}
           {page === 'CHART' && (
-            <ChartInspector
-              underlying={underlying}
-              selectedDate={selectedDate}
-              selectedTrade={selectedTrade}
-              availableDates={availableDates}
-              onDateChange={setSelectedDate}
-            />
+            <ChartErrorBoundary onReset={() => setPage('DASHBOARD')}>
+              <ChartInspector
+                underlying={underlying}
+                selectedDate={selectedDate}
+                selectedTrade={selectedTrade}
+                availableDates={availableDates}
+                onDateChange={setSelectedDate}
+              />
+            </ChartErrorBoundary>
           )}
           {page === 'EXPIRED_BT' && <ExpiredOptionsBacktester />}
           {page === 'SCANNER' && <LiveScanner underlying={underlying} mode={mode} />}

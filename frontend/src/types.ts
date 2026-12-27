@@ -87,7 +87,7 @@ export interface BacktestParams {
   lot_size: number;
   atm_delta: number;
   round_trip_cost: number;
-  strategy_id?: 'AG_VWAP_PA' | 'CANDLE_8_V2' | 'OPTION_VWAP_V4';
+  strategy_id?: 'AG_VWAP_PA' | 'CANDLE_8_V2' | 'OPTION_VWAP_V4' | 'OPTION_VWAP_V5';
   start_date?: string | null;
   end_date?: string | null;
 }
