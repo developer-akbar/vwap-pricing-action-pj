@@ -8,6 +8,7 @@ import type {
   FyersStatus,
   ScanTradingDaysResponse,
   ScannedTradingDay,
+  LiveHeaderResponse,
   ScannerStatus,
   TradeMode,
 } from './types';
@@ -71,6 +72,8 @@ export const api = {
 
   testFyersConnection: () =>
     request<{ connected: boolean; profile_name?: string; message: string }>('/fyers/test'),
+
+  getLiveHeader: () => request<LiveHeaderResponse>('/market/live-header'),
 
   getScannerStatus: (underlying: string, maxTradesPerDay = 2, stopAfterFirstWin = true) =>
     request<ScannerStatus>(

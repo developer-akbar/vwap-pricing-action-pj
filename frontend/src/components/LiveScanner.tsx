@@ -216,8 +216,15 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
       {/* V5 Two-Chart Co-Pilot Section */}
       {status?.v5_copilot && (() => {
         const v5 = status.v5_copilot;
-        const biasBadgeClass =
-          v5.morning_bias === 'CALL'
+        const isMarketOpen = Boolean(status.is_market_hours);
+        const card1BadgeText = !isMarketOpen
+          ? `MARKET CLOSED — Last Session (${v5.session_date})`
+          : v5.morning_bias === 'WAITING'
+            ? 'Yet to Decide (09:20–09:50 Window)'
+            : v5.bias_badge;
+        const biasBadgeClass = !isMarketOpen
+          ? 'border-amber-500/30 bg-slate-800/80 text-amber-300'
+          : v5.morning_bias === 'CALL'
             ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
             : v5.morning_bias === 'PUT'
               ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
@@ -298,7 +305,7 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
                     </p>
                   </div>
                   <span className={`rounded-lg border px-2.5 py-1 text-xs font-bold ${biasBadgeClass}`}>
-                    {v5.bias_badge}
+                    {card1BadgeText}
                   </span>
                 </div>
 
@@ -315,9 +322,26 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
 
                   <div className="rounded-lg bg-[#0B0F19] p-2.5">
                     <div className="text-[11px] text-gray-400">Morning ATM Strike</div>
-                    <div className="mt-0.5 font-mono text-sm font-bold text-cyan-300">
-                      {v5.atm_strike} {v5.option_side}
-                    </div>
+                    {!isMarketOpen ? (
+                      <div className="mt-0.5 font-mono text-xs font-bold text-amber-300">
+                        Last Session:{' '}
+                        {v5.morning_bias === 'NEUTRAL' || v5.option_side === 'SKIP'
+                          ? 'SKIP'
+                          : `${v5.atm_strike} ${v5.option_side}`}
+                      </div>
+                    ) : v5.morning_bias === 'WAITING' ? (
+                      <div className="mt-0.5 font-mono text-xs font-bold text-cyan-300">
+                        Yet to Decide (09:20–09:50 Window)
+                      </div>
+                    ) : v5.morning_bias === 'NEUTRAL' || v5.option_side === 'SKIP' ? (
+                      <div className="mt-0.5 font-mono text-sm font-bold text-amber-300">
+                        SKIP (No Strike)
+                      </div>
+                    ) : (
+                      <div className="mt-0.5 font-mono text-sm font-bold text-cyan-300">
+                        {v5.atm_strike} {v5.option_side}
+                      </div>
+                    )}
                     <div className="text-[10px] text-gray-500">09:15 Open: {v5.morning_spot_open}</div>
                   </div>
 
@@ -332,29 +356,35 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
                   </div>
                 </div>
 
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-800 bg-[#0B0F19] px-3 py-2 text-xs">
-                  <div className="font-mono text-gray-200">
-                    TV: <span className="font-semibold text-cyan-300">{v5.opt_tv_symbol}</span>
+                {v5.morning_bias === 'NEUTRAL' || v5.option_side === 'SKIP' ? (
+                  <div className="mt-3 rounded-lg border border-amber-500/30 bg-[#0B0F19] px-3 py-2 text-xs text-amber-300">
+                    SKIPPING — CHOPPY DAY (No ATM Option Selected)
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleCopy('tv', v5.opt_tv_symbol)}
-                      className="inline-flex items-center gap-1 rounded border border-gray-700 bg-[#111827] px-2 py-1 text-[11px] text-gray-200 hover:border-cyan-500/60"
-                    >
-                      {copiedKey === 'tv' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                      {copiedKey === 'tv' ? 'Copied!' : 'Copy TV'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy('fyers', v5.opt_fyers_symbol)}
-                      className="inline-flex items-center gap-1 rounded border border-gray-700 bg-[#111827] px-2 py-1 text-[11px] text-gray-200 hover:border-cyan-500/60"
-                    >
-                      {copiedKey === 'fyers' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                      {copiedKey === 'fyers' ? 'Copied!' : 'Copy FYERS'}
-                    </button>
+                ) : (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-800 bg-[#0B0F19] px-3 py-2 text-xs">
+                    <div className="font-mono text-gray-200">
+                      TV: <span className="font-semibold text-cyan-300">{v5.opt_tv_symbol}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleCopy('tv', v5.opt_tv_symbol)}
+                        className="inline-flex items-center gap-1 rounded border border-gray-700 bg-[#111827] px-2 py-1 text-[11px] text-gray-200 hover:border-cyan-500/60"
+                      >
+                        {copiedKey === 'tv' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                        {copiedKey === 'tv' ? 'Copied!' : 'Copy TV'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy('fyers', v5.opt_fyers_symbol)}
+                        className="inline-flex items-center gap-1 rounded border border-gray-700 bg-[#111827] px-2 py-1 text-[11px] text-gray-200 hover:border-cyan-500/60"
+                      >
+                        {copiedKey === 'fyers' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                        {copiedKey === 'fyers' ? 'Copied!' : 'Copy FYERS'}
+                      </button>
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
 
               {/* Card 2: Live V5 Option Entry Scanner (09:19 - 11:30 IST) */}
@@ -370,12 +400,18 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
                   </div>
                   <span
                     className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
-                      v5.v5_signal_active
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-gray-800 text-gray-400'
+                      v5.morning_bias === 'NEUTRAL' || v5.option_side === 'SKIP'
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : v5.v5_signal_active
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-gray-800 text-gray-400'
                     }`}
                   >
-                    {v5.v5_signal_active ? `SIGNAL: ${v5.setup_type}` : 'SCANNING'}
+                    {v5.morning_bias === 'NEUTRAL' || v5.option_side === 'SKIP'
+                      ? 'SKIPPING — CHOPPY DAY'
+                      : v5.v5_signal_active
+                        ? `SIGNAL: ${v5.setup_type}`
+                        : 'SCANNING'}
                   </span>
                 </div>
 
@@ -400,29 +436,44 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
                   ))}
                 </div>
 
-                <div className="mt-3 grid grid-cols-4 gap-2 rounded-lg bg-[#0B0F19] p-2.5 text-center font-mono text-xs">
-                  <div>
-                    <div className="text-[10px] text-gray-400">Entry</div>
-                    <div className="font-bold text-white">{v5.entry_price}</div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] text-gray-400">SL ([6,21])</div>
-                    <div className="font-bold text-rose-400">{v5.sl_price}</div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] text-gray-400">+1R BE</div>
-                    <div className="font-bold text-amber-400">{v5.be_level}</div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] text-gray-400">1.3R Target</div>
-                    <div className="font-bold text-emerald-400">{v5.target_price}</div>
-                  </div>
-                </div>
+                {(() => {
+                  const hasActiveLevels = v5.option_side !== 'SKIP' && v5.morning_bias !== 'NEUTRAL' && v5.entry_price > 0;
+                  return (
+                    <>
+                      <div className="mt-3 grid grid-cols-4 gap-2 rounded-lg bg-[#0B0F19] p-2.5 text-center font-mono text-xs">
+                        <div>
+                          <div className="text-[10px] text-gray-400">Entry</div>
+                          <div className="font-bold text-white">{hasActiveLevels ? v5.entry_price : '—'}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-gray-400">SL ([6,21])</div>
+                          <div className="font-bold text-rose-400">{hasActiveLevels ? v5.sl_price : '—'}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-gray-400">+1R BE</div>
+                          <div className="font-bold text-amber-400">{hasActiveLevels ? v5.be_level : '—'}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-gray-400">1.3R Target</div>
+                          <div className="font-bold text-emerald-400">{hasActiveLevels ? v5.target_price : '—'}</div>
+                        </div>
+                      </div>
 
-                <div className="mt-2 flex items-center justify-between text-[11px] text-gray-400">
-                  <span>1-Lot ({v5.lot_size} Qty) Risk: ₹{v5.risk_inr.toLocaleString('en-IN')}</span>
-                  <span>1.3R Reward: <strong className="text-emerald-400">₹{v5.reward_inr.toLocaleString('en-IN')}</strong></span>
-                </div>
+                      <div className="mt-2 flex items-center justify-between text-[11px] text-gray-400">
+                        <span>
+                          1-Lot ({v5.lot_size} Qty) Risk:{' '}
+                          {hasActiveLevels ? `₹${v5.risk_inr.toLocaleString('en-IN')}` : '—'}
+                        </span>
+                        <span>
+                          1.3R Reward:{' '}
+                          <strong className="text-emerald-400">
+                            {hasActiveLevels ? `₹${v5.reward_inr.toLocaleString('en-IN')}` : '—'}
+                          </strong>
+                        </span>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             </div>
           </div>
@@ -431,7 +482,7 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
 
       {/* Live Metrics Strip */}
       {status && (
-        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <div className="rounded-xl border border-gray-800 bg-[#111827] p-4">
             <div className="flex items-center justify-between text-xs text-gray-400">
               <span>Live LTP ({status.underlying.replace('NSE:', '')})</span>
@@ -462,80 +513,12 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
             </div>
             <div className="mt-0.5 text-[11px] text-gray-400">VWAP Source: {status.vwap_source}</div>
           </div>
-
-          <div className="rounded-xl border border-gray-800 bg-[#111827] p-4">
-            <div className="flex items-center justify-between text-xs text-gray-400">
-              <span>Stochastic (14, 3, 3)</span>
-              <Activity className="h-4 w-4 text-purple-400" />
-            </div>
-            <div className="mt-1.5 font-mono text-xl font-bold text-gray-100">
-              {status.stoch_k} / {status.stoch_d}
-            </div>
-            <div className="mt-0.5 text-[11px] text-gray-400">Cross: {status.stoch_cross}</div>
-          </div>
         </div>
       )}
 
-      {/* Checklist + Active Position */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="rounded-xl border border-gray-800 bg-[#111827] p-4 lg:col-span-6">
-          <h3 className="mb-3 text-sm font-semibold text-gray-100">Real-Time Candle Condition Checklist</h3>
-          {status ? (
-            <div className="space-y-2.5 text-xs">
-              <div className="flex items-center justify-between rounded-lg bg-[#0B0F19] px-3 py-2.5">
-                <span className="text-gray-400">LTP vs Intraday VWAP ({status.vwap_source})</span>
-                <span className="font-mono font-semibold text-gray-100">
-                  {status.spot} vs <span className="text-amber-400">{status.vwap}</span> ({status.vwap_relation},{' '}
-                  {status.vwap_distance_pct}%)
-                </span>
-              </div>
-              <div className="flex items-center justify-between rounded-lg bg-[#0B0F19] px-3 py-2.5">
-                <span className="text-gray-400">Candle Price Action Pattern</span>
-                <span className="font-semibold text-cyan-400">{status.pa_pattern}</span>
-              </div>
-              <div className="flex items-center justify-between rounded-lg bg-[#0B0F19] px-3 py-2.5">
-                <span className="text-gray-400">Stochastic (14, 3, 3) Cross</span>
-                <span className="font-mono font-semibold text-gray-100">
-                  %K {status.stoch_k} / %D {status.stoch_d} ({status.stoch_cross})
-                </span>
-              </div>
-              <div className="flex items-center justify-between rounded-lg bg-[#0B0F19] px-3 py-2.5">
-                <span className="text-gray-400">Daily Trade Count</span>
-                <span className="font-mono font-semibold text-gray-100">
-                  {status.daily_trade_count} / {status.max_trades_per_day}
-                </span>
-              </div>
-              <div className="flex items-center justify-between rounded-lg bg-[#0B0F19] px-3 py-2.5">
-                <span className="text-gray-400">Daily Loss Limit Remaining</span>
-                <span className="font-mono font-semibold text-emerald-400">
-                  ₹{Math.max(0, status.daily_loss_limit + status.daily_pnl).toLocaleString('en-IN')} / ₹
-                  {status.daily_loss_limit.toLocaleString('en-IN')}
-                </span>
-              </div>
-              <div className="flex items-center justify-between rounded-lg bg-[#0B0F19] px-3 py-2.5">
-                <span className="text-gray-400">Signal Status</span>
-                {status.signal_ce ? (
-                  <span className="inline-flex items-center gap-1 font-semibold text-emerald-400">
-                    <CheckCircle2 className="h-4 w-4" /> BUY CE TRIGGERED
-                  </span>
-                ) : status.signal_pe ? (
-                  <span className="inline-flex items-center gap-1 font-semibold text-rose-400">
-                    <CheckCircle2 className="h-4 w-4" /> BUY PE TRIGGERED
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 text-gray-400">
-                    <XCircle className="h-4 w-4" /> Waiting for Setup
-                  </span>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="py-10 text-center text-xs text-gray-500">Loading scanner state...</div>
-          )}
-        </div>
-
-        <div className="rounded-xl border border-gray-800 bg-[#111827] p-4 lg:col-span-6">
-          <h3 className="mb-3 text-sm font-semibold text-gray-100">Active Position &amp; Trailing SL Tracker</h3>
+      {/* Active Position Tracker */}
+      <div className="rounded-xl border border-gray-800 bg-[#111827] p-4">
+        <h3 className="mb-3 text-sm font-semibold text-gray-100">Active Position &amp; Trailing SL Tracker</h3>
           {activePos ? (
             <div className="space-y-3 rounded-xl border border-emerald-500/30 bg-[#0B0F19] p-4">
               <div className="flex items-center justify-between">
@@ -585,7 +568,6 @@ export const LiveScanner: React.FC<Props> = ({ underlying, mode }) => {
               </div>
             </div>
           )}
-        </div>
       </div>
 
       {/* Live / Paper Trade Log */}

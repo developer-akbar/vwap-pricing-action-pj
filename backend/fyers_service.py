@@ -829,9 +829,15 @@ def _evaluate_v5_live_copilot(
         morning_spot_open = round(float(day_fut.iloc[0]["open"]), 2)
 
     atm_strike = int(round(morning_spot_open / strike_step) * strike_step)
-    target_side = "PE" if morning_bias == "PUT" else "CE"
-    opt_fyers_symbol, opt_chain_ltp = resolve_atm_option_symbol(underlying, morning_spot_open, target_side)
-    opt_tv_symbol = _format_tv_option_symbol(opt_fyers_symbol, underlying, atm_strike, target_side)
+    if morning_bias == "NEUTRAL":
+        target_side = "SKIP"
+        opt_fyers_symbol = "SKIP"
+        opt_tv_symbol = "SKIP"
+        opt_chain_ltp = 0.0
+    else:
+        target_side = "PE" if morning_bias == "PUT" else "CE"
+        opt_fyers_symbol, opt_chain_ltp = resolve_atm_option_symbol(underlying, morning_spot_open, target_side)
+        opt_tv_symbol = _format_tv_option_symbol(opt_fyers_symbol, underlying, atm_strike, target_side)
 
     # 3. Live V5 Option Entry Scanner (09:19 - 11:30 IST)
     opt_ltp = round(opt_chain_ltp, 2)
@@ -848,13 +854,20 @@ def _evaluate_v5_live_copilot(
         "in_v5_window": time(9, 19) <= now_ist.time() <= time(11, 30),
     }
     v5_signal_active = False
-    entry_price = opt_ltp
-    sl_price = round(max(1.0, opt_ltp - 15.0), 2)
-    risk_pts = round(entry_price - sl_price, 2)
-    be_level = round(entry_price + risk_pts, 2)
-    target_price = round(entry_price + 1.3 * risk_pts, 2)
+    if opt_ltp > 0 and morning_bias not in ("NEUTRAL", "WAITING"):
+        entry_price = opt_ltp
+        sl_price = round(max(1.0, opt_ltp - 15.0), 2)
+        risk_pts = round(entry_price - sl_price, 2)
+        be_level = round(entry_price + risk_pts, 2)
+        target_price = round(entry_price + 1.3 * risk_pts, 2)
+    else:
+        entry_price = 0.0
+        sl_price = 0.0
+        risk_pts = 0.0
+        be_level = 0.0
+        target_price = 0.0
 
-    if data_source == "FYERS_LIVE" and "NSE:" in opt_fyers_symbol:
+    if data_source == "FYERS_LIVE" and morning_bias != "NEUTRAL" and "NSE:" in opt_fyers_symbol:
         try:
             opt_df, opt_src = _fetch_recent_5m_candles(opt_fyers_symbol, days=3)
             if opt_src == "FYERS_LIVE" and len(opt_df) >= 15:
@@ -1169,3 +1182,65 @@ def square_off_all_positions(underlying: str | None, mode: str) -> list[dict[str
         )
         closed.append(pos)
     return closed
+
+
+_LIVE_HEADER_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+def get_live_header_quotes() -> dict[str, Any]:
+    """Fetch NIFTY 50, SENSEX, and active NIFTY FUT in a single fyers.quotes() call with 3s cache."""
+    now_mono = time_mod.monotonic()
+    if _LIVE_HEADER_CACHE["data"] is not None and (now_mono - float(_LIVE_HEADER_CACHE["ts"])) < 3.0:
+        return _LIVE_HEADER_CACHE["data"]
+
+    now_ist = datetime.now(IST)
+    is_market_hours = now_ist.weekday() < 5 and time(9, 15) <= now_ist.time() <= time(15, 30)
+    fut_symbol = get_current_nifty_futures_symbol(now_ist.date())
+    targets = [
+        ("NSE:NIFTY50-INDEX", "NIFTY 50"),
+        ("BSE:SENSEX-INDEX", "SENSEX"),
+        (fut_symbol, "NIFTY FUT"),
+    ]
+    quote_map: dict[str, dict[str, Any]] = {}
+    data_source = "OFFLINE_FALLBACK"
+
+    client = get_fyers_client_if_connected()
+    if client is not None:
+        try:
+            resp = client.quotes(data={"symbols": ",".join(sym for sym, _ in targets)})
+            if isinstance(resp, dict) and resp.get("s") == "ok":
+                for item in resp.get("d", []) or []:
+                    sym = str(item.get("n") or item.get("v", {}).get("symbol") or "")
+                    v = item.get("v") or {}
+                    lp = float(v.get("lp") or 0.0)
+                    ch = float(v.get("ch") or 0.0)
+                    chp = float(v.get("chp") or 0.0)
+                    if sym and lp > 0:
+                        quote_map[sym] = {"ltp": round(lp, 2), "change": round(ch, 2), "change_pct": round(chp, 2)}
+                if quote_map:
+                    data_source = "FYERS_LIVE"
+        except Exception:
+            pass
+
+    items: list[dict[str, Any]] = []
+    for sym, label in targets:
+        q = quote_map.get(sym)
+        if q is None:
+            prev_items = (_LIVE_HEADER_CACHE.get("data") or {}).get("items", [])
+            prev_match = next((x for x in prev_items if x.get("symbol") == sym), None)
+            q = {
+                "ltp": prev_match["ltp"] if prev_match else 0.0,
+                "change": prev_match["change"] if prev_match else 0.0,
+                "change_pct": prev_match["change_pct"] if prev_match else 0.0,
+            }
+        items.append({"symbol": sym, "label": label, **q})
+
+    result = {
+        "items": items,
+        "is_market_hours": is_market_hours,
+        "data_source": data_source,
+        "updated_at": now_ist.strftime("%H:%M:%S IST"),
+    }
+    _LIVE_HEADER_CACHE["ts"] = now_mono
+    _LIVE_HEADER_CACHE["data"] = result
+    return result

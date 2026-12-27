@@ -46,6 +46,7 @@ from fyers_service import (
     generate_login_url,
     get_current_nifty_futures_symbol,
     get_fyers_client_if_connected,
+    get_live_header_quotes,
     resolve_option_symbol_for_date,
     square_off_all_positions,
     test_fyers_connection,
@@ -62,7 +63,7 @@ from strategy_engine import (
 init_db()
 
 app = FastAPI(
-    title="PJ VWAP & Price Action Algo Studio",
+    title="AK Algo — VWAP & Price Action Studio",
     version="1.0.0",
 )
 
@@ -595,6 +596,12 @@ def export_backtest_xlsx() -> StreamingResponse:
 # ---------------------------------------------------------------------------
 # Live / Paper Scanner Endpoints
 # ---------------------------------------------------------------------------
+
+@app.get("/api/market/live-header")
+def market_live_header() -> dict[str, Any]:
+    """Return live NIFTY 50, SENSEX, and active NIFTY FUT quotes in 1 fyers.quotes() call."""
+    return get_live_header_quotes()
+
 
 @app.get("/api/scanner/status")
 def scanner_status(

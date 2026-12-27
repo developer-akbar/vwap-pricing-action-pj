@@ -21,11 +21,28 @@ import type {
   BacktestResponse,
   BacktestTrade,
   FyersStatus,
+  LiveHeaderResponse,
   TradeMode,
   UnderlyingSymbol,
 } from './types';
 
 type PageId = 'DASHBOARD' | 'CHART' | 'EXPIRED_BT' | 'SCANNER' | 'SETUP';
+
+function isIndianMarketOpenIst(): boolean {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date());
+  const weekday = parts.find((p) => p.type === 'weekday')?.value ?? '';
+  if (weekday === 'Sat' || weekday === 'Sun') return false;
+  const hh = Number(parts.find((p) => p.type === 'hour')?.value ?? 0);
+  const mm = Number(parts.find((p) => p.type === 'minute')?.value ?? 0);
+  const mins = hh * 60 + mm;
+  return mins >= 9 * 60 + 15 && mins <= 15 * 60 + 30;
+}
 
 export function App() {
   const [page, setPage] = useState<PageId>('DASHBOARD');
@@ -55,6 +72,20 @@ export function App() {
 
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [selectedTrade, setSelectedTrade] = useState<BacktestTrade | null>(null);
+  const [liveHeader, setLiveHeader] = useState<LiveHeaderResponse | null>(null);
+
+  useEffect(() => {
+    const loadHeader = () => {
+      api.getLiveHeader().then(setLiveHeader).catch(() => { });
+    };
+    loadHeader();
+    const timer = setInterval(() => {
+      if (liveHeader?.is_market_hours !== false) {
+        loadHeader();
+      }
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [liveHeader?.is_market_hours]);
 
   useEffect(() => {
     api
@@ -161,7 +192,7 @@ export function App() {
               <Activity className="h-5 w-5" />
             </div>
             <div>
-              <div className="text-sm font-bold tracking-tight text-white">PJ Algo</div>
+              <div className="text-sm font-bold tracking-tight text-white">AK Algo</div>
               <div className="text-[11px] font-medium text-amber-400">VWAP &amp; Price Action</div>
             </div>
           </div>
@@ -200,12 +231,62 @@ export function App() {
         <header className="flex flex-wrap items-center justify-between gap-4 border-b border-gray-800 bg-[#111827]/90 px-6 py-3">
           <div>
             <h1 className="text-base font-bold text-white">
-              PJ VWAP &amp; Price Action Algo Studio
+              AK Algo — VWAP &amp; Price Action Studio
             </h1>
             <p className="text-xs text-gray-400">
               Intraday Indian Index Options • Fyers API v3 • 1-Year Backtester
             </p>
           </div>
+
+          {/* Live Market Ticker Strip */}
+          {liveHeader && liveHeader.items.some((q) => q.ltp > 0) && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-gray-800 bg-[#0B0F19] px-3 py-1.5">
+              {liveHeader.items.map((q) => {
+                const isUp = q.change >= 0;
+                return (
+                  <div
+                    key={q.symbol}
+                    className="flex items-center gap-2 border-r border-gray-800 pr-2.5 last:border-r-0 last:pr-0 text-xs"
+                    title={`${q.symbol} • Updated ${liveHeader.updated_at}`}
+                  >
+                    <span className="font-semibold text-gray-300">{q.label}</span>
+                    <span className="font-mono font-bold text-white">
+                      {q.ltp.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                        isUp ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'
+                      }`}
+                    >
+                      {isUp ? '+' : ''}{q.change.toFixed(2)} ({isUp ? '+' : ''}{q.change_pct.toFixed(2)}%)
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Global Market Open / Closed Pill */}
+          {(() => {
+            const isMarketOpen = liveHeader?.is_market_hours ?? isIndianMarketOpenIst();
+            return (
+              <span
+                title="NSE / BSE Market Hours: Mon–Fri 09:15–15:30 IST"
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold tracking-wide ${
+                  isMarketOpen
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                    : 'border-amber-500/30 bg-slate-800/80 text-amber-300'
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    isMarketOpen ? 'animate-pulse bg-emerald-400' : 'bg-amber-400'
+                  }`}
+                />
+                {isMarketOpen ? 'MARKET OPEN' : 'MARKET CLOSED'}
+              </span>
+            );
+          })()}
 
           <div className="flex flex-wrap items-center gap-3">
             {/* Underlying Selector */}
@@ -222,23 +303,37 @@ export function App() {
             </select>
 
             {/* PAPER vs LIVE Switch */}
-            <div className="flex rounded-lg border border-gray-700 bg-[#0B0F19] p-0.5 text-xs">
-              <button
-                onClick={() => handleModeToggle('PAPER')}
-                className={`rounded-md px-3 py-1 font-semibold transition ${mode === 'PAPER'
-                  ? 'bg-emerald-500 text-gray-950'
-                  : 'text-gray-400 hover:text-gray-200'
-                  }`}
+            <div className="flex items-center gap-2">
+              <div className="flex rounded-lg border border-gray-700 bg-[#0B0F19] p-0.5 text-xs">
+                <button
+                  onClick={() => handleModeToggle('PAPER')}
+                  title="PAPER (Simulated): No real orders are sent to FYERS"
+                  className={`rounded-md px-3 py-1 font-semibold transition ${mode === 'PAPER'
+                    ? 'bg-emerald-500 text-gray-950'
+                    : 'text-gray-400 hover:text-gray-200'
+                    }`}
+                >
+                  PAPER
+                </button>
+                <button
+                  onClick={() => handleModeToggle('LIVE')}
+                  title="LIVE (Real FYERS Orders): Sends real intraday orders to FYERS"
+                  className={`rounded-md px-3 py-1 font-semibold transition ${mode === 'LIVE' ? 'bg-rose-500 text-white' : 'text-gray-400 hover:text-gray-200'
+                    }`}
+                >
+                  LIVE
+                </button>
+              </div>
+              <span
+                title={mode === 'LIVE' ? 'Real intraday orders armed on FYERS' : 'Simulated execution only — no real orders'}
+                className={`rounded-md border px-2 py-1 text-[10px] font-semibold ${
+                  mode === 'LIVE'
+                    ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+                    : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                }`}
               >
-                PAPER
-              </button>
-              <button
-                onClick={() => handleModeToggle('LIVE')}
-                className={`rounded-md px-3 py-1 font-semibold transition ${mode === 'LIVE' ? 'bg-rose-500 text-white' : 'text-gray-400 hover:text-gray-200'
-                  }`}
-              >
-                LIVE
-              </button>
+                {mode === 'LIVE' ? 'LIVE (Real FYERS Orders)' : 'PAPER (Simulated)'}
+              </span>
             </div>
 
             {/* Fyers Connection Badge */}

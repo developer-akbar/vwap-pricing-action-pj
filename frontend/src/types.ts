@@ -197,6 +197,21 @@ export interface LiveTrade {
   order_id: string | null;
 }
 
+export interface LiveHeaderQuoteItem {
+  symbol: string;
+  label: string;
+  ltp: number;
+  change: number;
+  change_pct: number;
+}
+
+export interface LiveHeaderResponse {
+  items: LiveHeaderQuoteItem[];
+  is_market_hours: boolean;
+  data_source: string;
+  updated_at: string;
+}
+
 export interface V5CopilotState {
   session_date: string;
   data_source: string;

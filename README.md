@@ -1,4 +1,4 @@
-# PJ VWAP & Price Action Algo Studio
+# AK Algo — VWAP & Price Action Studio
 
 Full-stack intraday Indian index options trading, backtesting, and Pine Script strategy studio built for **NIFTY 50** and **SENSEX** using **FYERS API v3 (`fyers-apiv3`)**, **FastAPI**, **SQLite**, and **React + TypeScript + Lightweight Charts**.
 
@@ -178,4 +178,4 @@ All historical Spot, Futures, and Expired F&O option candles, scanned trading da
   - Validated 1-lot (`65` qty) configuration: **`66.84%` Win Rate**, **`+1,277.98 pts`** (`+₹83,068.70` gross P&L), **`₹6,554.60` Max Drawdown**, and **`2.23` Profit Factor**.
   - Added `PJ_Option_VWAP_V11_Buyer_V5.pine` matching the validated 1-lot defaults (`rrRatio = 1.3`, `maxSlPts = 21.0`, `09:19–11:30 IST`, `stopAfterFirstWin = true`) while preserving `V4`.
   - Added TradingView-formatted `tv_expiry` / `tv_symbol` columns and one-click symbol copy in the Trade Log and CSV exports.
-  - Upgraded **Live Scanner** into a real-time `V5` Co-Pilot (Morning Futures VWAP BIAS card, live Option `V5` entry scanner with audio beep + visual alert, `Max 2 / Stop After 1st Win` discipline tracker) and added **Cumulative Equity Curve** & **Monthly Net P&L Breakdown** charts to **Expired Options Backtester**.
+  - Upgraded **Live Scanner** into a real-time `V5` Co-Pilot (Morning Futures VWAP BIAS card with `Yet to Decide` before `09:20`, `MARKET CLOSED — Last Session` after hours, and `SKIP (No Strike)` on choppy days; live Option `V5` entry scanner with audio beep + visual alert; `Max 2 / Stop After 1st Win` discipline tracker), added a live top-header ticker strip (`NIFTY 50`, `SENSEX`, `NIFTY FUT` via `GET /api/market/live-header`) with a global **`MARKET OPEN` / `MARKET CLOSED`** IST status pill, added **`PAPER (Simulated)` / `LIVE (Real FYERS Orders)`** safety badge, updated app branding to **AK Algo**, and added **Cumulative Equity Curve** & **Monthly Net P&L Breakdown** charts to **Expired Options Backtester**.
