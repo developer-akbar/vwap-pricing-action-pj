@@ -238,6 +238,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
       const res = await api.runExpiredBatchBacktest({
         underlying,
         resolution,
+        strategy_id: 'OPTION_VWAP_V5',
         side_mode: sideMode,
         plan_mode: planMode,
         skip_neutral_days: skipNeutralDays,
@@ -994,11 +995,11 @@ export const ExpiredOptionsBacktester: React.FC = () => {
         </div>
       </div>
 
-      {/* Step 3: Pine Script V4 Inputs */}
+      {/* Step 3: AKAL VWAP Strike (5m) Inputs */}
       <div className="rounded-xl border border-gray-800 bg-[#111827] p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-semibold uppercase tracking-wider text-gray-400">
-            3. Pine Script V4 Strategy Inputs (New Entries Cutoff at 12:00 PM IST; Open Trades Run to SL/TP/EOD)
+            3. AKAL VWAP Strike (V5 — 5m) Strategy Inputs
           </span>
         </div>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">

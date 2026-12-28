@@ -195,6 +195,7 @@ export const api = {
   runExpiredBatchBacktest: (payload: {
     underlying: string;
     resolution: string;
+    strategy_id?: string;
     side_mode: string;
     plan_mode?: 'PRIME' | 'STANDARD';
     skip_neutral_days?: boolean;

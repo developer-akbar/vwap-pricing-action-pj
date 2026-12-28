@@ -1005,6 +1005,7 @@ class ScanTradingDaysRequest(BaseModel):
 class ExpiredBatchBacktestRequest(BaseModel):
     underlying: str = "NSE:NIFTY50-INDEX"
     resolution: str = "5"
+    strategy_id: str = "OPTION_VWAP_V5"
     side_mode: str = "V11_GUIDED"
     plan_mode: str = "PRIME"
     skip_neutral_days: bool = True

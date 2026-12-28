@@ -8,6 +8,7 @@ import {
   Menu,
   Radio,
   ShieldCheck,
+  TrendingUp,
   Wifi,
   WifiOff,
   X,
@@ -16,6 +17,7 @@ import { api, APP_PIN_STORAGE_KEY } from './api';
 import { ChartInspector } from './components/ChartInspector';
 import { DashboardBacktest } from './components/DashboardBacktest';
 import { ExpiredOptionsBacktester } from './components/ExpiredOptionsBacktester';
+import { Fib916Backtester } from './components/Fib916Backtester';
 import { FyersSetupManual } from './components/FyersSetupManual';
 import { LiveScanner } from './components/LiveScanner';
 import type {
@@ -28,7 +30,7 @@ import type {
   UnderlyingSymbol,
 } from './types';
 
-type PageId = 'DASHBOARD' | 'CHART' | 'EXPIRED_BT' | 'SCANNER' | 'SETUP';
+type PageId = 'DASHBOARD' | 'CHART' | 'EXPIRED_BT' | 'FIB_916' | 'SCANNER' | 'SETUP';
 
 class ChartErrorBoundary extends React.Component<
   { children: React.ReactNode; onReset: () => void },
@@ -231,7 +233,8 @@ export function App() {
   const navItems: { id: PageId; label: string; icon: React.ReactNode }[] = [
     { id: 'DASHBOARD', label: 'Backtest Lab', icon: <LayoutDashboard className="h-4 w-4" /> },
     { id: 'CHART', label: 'Chart Inspector', icon: <CandlestickChart className="h-4 w-4" /> },
-    { id: 'EXPIRED_BT', label: 'Expired Options', icon: <History className="h-4 w-4" /> },
+    { id: 'EXPIRED_BT', label: 'AKAL VWAP Strike (5m)', icon: <History className="h-4 w-4" /> },
+    { id: 'FIB_916', label: '916 Fibonacci (1m)', icon: <TrendingUp className="h-4 w-4" /> },
     { id: 'SCANNER', label: 'Live Scanner', icon: <Radio className="h-4 w-4" /> },
     { id: 'SETUP', label: 'Fyers & Manual', icon: <BookOpen className="h-4 w-4" /> },
   ];
@@ -540,6 +543,7 @@ export function App() {
             </ChartErrorBoundary>
           )}
           {page === 'EXPIRED_BT' && <ExpiredOptionsBacktester />}
+          {page === 'FIB_916' && <Fib916Backtester />}
           {page === 'SCANNER' && <LiveScanner underlying={underlying} mode={mode} />}
           {page === 'SETUP' && <FyersSetupManual onStatusUpdated={setFyersStatus} />}
         </main>

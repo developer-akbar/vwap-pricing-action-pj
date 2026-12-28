@@ -581,6 +581,139 @@ def backtest_single_expired_contract(
     max_sl_pts = float(params.get("max_sl_pts", 21.0))
     sl_buffer = float(params.get("sl_buffer", 1.0))
     lot_size = int(params.get("lot_size", 65))
+    if strategy_id == "FIB_916":
+        lot_size = int(params.get("lot_size", 65))
+        cutoff_hhmm = int(params.get("end_hour", 11)) * 100 + int(params.get("end_min", 30))
+        cap_sl_25_v3b = bool(params.get("fib_cap_sl_25", False))
+        skip_0dte_expiry = bool(params.get("skip_0dte_expiry", False))
+        entry_mode = str(params.get("fib_entry_mode", "CLOSE")).upper()
+        fib_trades: list[dict[str, Any]] = []
+        fib_contracts: list[dict[str, Any]] = []
+        fib_cache_hits = 0
+        fib_api_calls = 0
+        fib_skipped = 0
+        fib_no_data = 0
+        active_map_fib: dict[tuple[int, str], str] | None = None
+
+        for d_obj in days:
+            trade_date = str(d_obj["date"])
+            expiry_date = str(d_obj["expiry_date"])
+            if skip_0dte_expiry and trade_date == expiry_date:
+                continue
+            d_bias = str(d_obj.get("spot_bias", "NEUTRAL")).upper()
+            if d_bias == "NEUTRAL" and skip_neutral_days:
+                continue
+
+            want_ce = d_bias == "CALL" or (d_bias == "NEUTRAL" and not skip_neutral_days)
+            want_pe = d_bias == "PUT" or (d_bias == "NEUTRAL" and not skip_neutral_days)
+
+            strike_ce = _safe_float(d_obj.get("ce_strike")) or _safe_float(d_obj.get("atm_strike"))
+            strike_pe = _safe_float(d_obj.get("pe_strike")) or _safe_float(d_obj.get("atm_strike"))
+            ce_sym = (str(d_obj.get("ce_symbol")) if d_obj.get("ce_symbol") else None) if want_ce else None
+            pe_sym = (str(d_obj.get("pe_symbol")) if d_obj.get("pe_symbol") else None) if want_pe else None
+            is_active_c = bool(d_obj.get("is_active")) or (expiry_date >= _today_ist_str())
+
+            if ((want_ce and not ce_sym) or (want_pe and not pe_sym)) and (strike_ce is not None or strike_pe is not None):
+                if is_active_c:
+                    if active_map_fib is None:
+                        f_cli = get_fyers_client_if_connected()
+                        _, active_map_fib = _fetch_active_optionchain_map(f_cli, underlying) if f_cli else (None, {})
+                    if want_ce and not ce_sym and strike_ce is not None:
+                        ce_sym = active_map_fib.get((int(round(strike_ce)), "CE"))
+                    if want_pe and not pe_sym and strike_pe is not None:
+                        pe_sym = active_map_fib.get((int(round(strike_pe)), "PE"))
+                else:
+                    if max_uncached_calls is not None and fib_api_calls >= max_uncached_calls:
+                        fib_skipped += 1
+                        continue
+                    c_res = fetch_expired_contracts_v3(underlying, expiry_date, "ALL")
+                    if want_ce and not ce_sym and strike_ce is not None:
+                        ce_sym = _match_strike_symbol(c_res["contracts"], int(round(strike_ce)), "CE")
+                    if want_pe and not pe_sym and strike_pe is not None:
+                        pe_sym = _match_strike_symbol(c_res["contracts"], int(round(strike_pe)), "PE")
+
+            ce_recs: list[dict[str, Any]] = []
+            pe_recs: list[dict[str, Any]] = []
+            day_from_cache = True
+            for sym_item, target_list in [(ce_sym, ce_recs), (pe_sym, pe_recs)]:
+                if not sym_item:
+                    continue
+                is_c = get_cached_expired_daily(sym_item, "1", trade_date) is not None
+                if not is_c and not is_active_c and max_uncached_calls is not None and fib_api_calls >= max_uncached_calls:
+                    fib_skipped += 1
+                    continue
+                recs, fc, u_api = fetch_expired_daily_candles_cached(sym_item, "1", trade_date, expiry_date=expiry_date)
+                if not recs:
+                    fib_no_data += 1
+                    continue
+                target_list.extend(recs)
+                if fc:
+                    fib_cache_hits += 1
+                elif u_api:
+                    fib_api_calls += 1
+                    day_from_cache = False
+
+            t_list, c_obj = _simulate_fib_916_day(
+                trade_date=trade_date,
+                expiry_date=expiry_date,
+                strike_ce=strike_ce,
+                strike_pe=strike_pe,
+                ce_sym=ce_sym,
+                pe_sym=pe_sym,
+                ce_records=ce_recs,
+                pe_records=pe_recs,
+                lot_size=lot_size,
+                cutoff_hhmm=cutoff_hhmm,
+                spot_bias=d_bias,
+                skip_neutral_days=skip_neutral_days,
+                cap_sl_25_v3b=cap_sl_25_v3b,
+                entry_mode=entry_mode,
+            )
+            fib_trades.extend(t_list)
+            if c_obj is not None:
+                c_obj["from_cache"] = day_from_cache
+                fib_contracts.append(c_obj)
+
+        fib_trades.sort(key=lambda t: (t["entry_ts"], t["option_symbol"]))
+        tot_t = len(fib_trades)
+        w_t = [t for t in fib_trades if t["pnl"] > 0]
+        l_t = [t for t in fib_trades if t["pnl"] < 0]
+        wr = round((len(w_t) / tot_t) * 100.0, 2) if tot_t > 0 else 0.0
+        n_pts = round(sum(t["points"] for t in fib_trades), 2)
+        n_pnl = round(sum(t["pnl"] for t in fib_trades), 2)
+        g_prof = sum(t["pnl"] for t in w_t)
+        g_loss = abs(sum(t["pnl"] for t in l_t))
+        pf = round(g_prof / g_loss, 2) if g_loss > 0 else (99.9 if g_prof > 0 else 0.0)
+        c_p = 0.0
+        pk = 0.0
+        m_dd = 0.0
+        for t in fib_trades:
+            c_p += t["pnl"]
+            pk = max(pk, c_p)
+            m_dd = max(m_dd, pk - c_p)
+
+        return {
+            "summary": {
+                "total_trades": tot_t,
+                "winning_trades": len(w_t),
+                "losing_trades": len(l_t),
+                "win_rate": wr,
+                "net_points": n_pts,
+                "net_pnl": n_pnl,
+                "max_drawdown": round(m_dd, 2),
+                "profit_factor": pf,
+                "contracts_tested": len(fib_contracts),
+                "cache_hits": fib_cache_hits,
+                "api_calls": fib_api_calls,
+                "skipped_due_to_batch_limit": fib_skipped,
+                "no_data_count": fib_no_data,
+            },
+            "setup_breakdown": _build_setup_breakdown(fib_trades),
+            "quota": get_expired_quota_status(),
+            "contracts": fib_contracts,
+            "trades": fib_trades,
+        }
+
     spot_bias_mode = str(params.get("spot_bias_mode", "Morning Free + V11 HTF"))
     require_spot_or_breakout = bool(params.get("require_spot_or_breakout", False))
     require_futures_vwap = bool(params.get("require_futures_vwap", True))
@@ -1410,8 +1543,263 @@ def scan_trading_days_v3(
     }
 
 
+def _compute_fib_916_levels(bar_0915: dict[str, Any]) -> dict[str, Any]:
+    """Compute 916 Fibonacci Entry, SL, and Target from the 09:15 1m candle."""
+    h1 = float(bar_0915["high"])
+    l1 = float(bar_0915["low"])
+    rng = max(0.05, h1 - l1)
+    entry = round(h1 + 1.0, 2)
+    if rng <= 60.0:
+        sl = round(l1, 2)
+        target = round(l1 + 1.618 * rng, 2)
+        setup = "916 Fib 1.618"
+    else:
+        risk = 0.50 * rng
+        sl = round(max(0.05, entry - risk), 2)
+        target = round(entry + 1.5 * risk, 2)
+        setup = "916 50% 1:1.5R"
+    return {
+        "h1": round(h1, 2),
+        "l1": round(l1, 2),
+        "range": round(rng, 2),
+        "entry": entry,
+        "sl": sl,
+        "target": target,
+        "setup": setup,
+    }
+
+
+def _simulate_fib_916_day(
+    *,
+    trade_date: str,
+    expiry_date: str,
+    strike_ce: float | None,
+    strike_pe: float | None,
+    ce_sym: str | None,
+    pe_sym: str | None,
+    ce_records: list[dict[str, Any]],
+    pe_records: list[dict[str, Any]],
+    lot_size: int,
+    cutoff_hhmm: int = 1130,
+    spot_bias: str = "NEUTRAL",
+    skip_neutral_days: bool = True,
+    cap_sl_25_v3b: bool = False,
+    entry_mode: str = "CLOSE",
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """916 Fib V2/V3b: 1m close > H1 breakout (>=09:16 IST) gated by Morning Futures VWAP Bias."""
+    bias = spot_bias.upper()
+    if bias == "NEUTRAL" and skip_neutral_days:
+        return [], None
+
+    allow_ce = bias == "CALL" or (bias == "NEUTRAL" and not skip_neutral_days)
+    allow_pe = bias == "PUT" or (bias == "NEUTRAL" and not skip_neutral_days)
+
+    def _prep(recs: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, dict[int, dict[str, Any]]]:
+        bar_915 = None
+        by_ts: dict[int, dict[str, Any]] = {}
+        for r in recs:
+            ts = int(r["time"])
+            dt_ist = datetime.fromtimestamp(ts, tz=IST)
+            if dt_ist.strftime("%Y-%m-%d") != trade_date:
+                continue
+            hhmm = dt_ist.hour * 100 + dt_ist.minute
+            item = {**r, "_hhmm": hhmm, "_dt": dt_ist}
+            by_ts[ts] = item
+            if hhmm == 915 and bar_915 is None:
+                bar_915 = item
+        return bar_915, by_ts
+
+    ce_915, ce_map = _prep(ce_records) if allow_ce else (None, {})
+    pe_915, pe_map = _prep(pe_records) if allow_pe else (None, {})
+
+    ce_lvl = _compute_fib_916_levels(ce_915) if ce_915 else None
+    pe_lvl = _compute_fib_916_levels(pe_915) if pe_915 else None
+
+    all_ts = sorted(set(ce_map.keys()) | set(pe_map.keys()))
+    winner_side: str | None = None
+    entry_ts: int = 0
+    entry_bar: dict[str, Any] | None = None
+
+    for ts in all_ts:
+        bar_c = ce_map.get(ts)
+        bar_p = pe_map.get(ts)
+        hhmm = (bar_c or bar_p)["_hhmm"]
+        if hhmm < 916 or hhmm > cutoff_hhmm:
+            continue
+        if entry_mode.upper() == "TOUCH":
+            ce_hit = ce_lvl is not None and bar_c is not None and float(bar_c["high"]) >= ce_lvl["entry"]
+            pe_hit = pe_lvl is not None and bar_p is not None and float(bar_p["high"]) >= pe_lvl["entry"]
+        else:
+            ce_hit = ce_lvl is not None and bar_c is not None and float(bar_c["close"]) > ce_lvl["h1"]
+            pe_hit = pe_lvl is not None and bar_p is not None and float(bar_p["close"]) > pe_lvl["h1"]
+        if ce_hit and pe_hit:
+            ce_pct = (float(bar_c["close"]) - ce_lvl["h1"]) / max(0.05, ce_lvl["range"])
+            pe_pct = (float(bar_p["close"]) - pe_lvl["h1"]) / max(0.05, pe_lvl["range"])
+            winner_side = "CE" if ce_pct >= pe_pct else "PE"
+            entry_ts = ts
+            entry_bar = bar_c if winner_side == "CE" else bar_p
+            break
+        elif ce_hit:
+            winner_side = "CE"
+            entry_ts = ts
+            entry_bar = bar_c
+            break
+        elif pe_hit:
+            winner_side = "PE"
+            entry_ts = ts
+            entry_bar = bar_p
+            break
+
+    trades_out: list[dict[str, Any]] = []
+    if winner_side and entry_bar is not None:
+        lvl = ce_lvl if winner_side == "CE" else pe_lvl
+        w_sym = str(ce_sym if winner_side == "CE" else pe_sym)
+        w_strike = strike_ce if winner_side == "CE" else strike_pe
+        w_map = ce_map if winner_side == "CE" else pe_map
+        w_records = ce_records if winner_side == "CE" else pe_records
+
+        entry_px = round(float(lvl["entry"]), 2)
+        rng = float(lvl["range"])
+        l1 = float(lvl["l1"])
+
+        if cap_sl_25_v3b:
+            raw_sl = l1 if rng <= 35.0 else (entry_px - 0.50 * rng)
+            risk_amt = min(max(entry_px - raw_sl, 6.0), 25.0)
+            sl_px = round(max(1.0, entry_px - risk_amt), 2)
+            tp_px = round(entry_px + 1.3 * risk_amt, 2)
+            setup_label = "916 V3b 1.3R+BE"
+        else:
+            if rng <= 60.0:
+                sl_px = round(l1, 2)
+                tp_px = round(l1 + 1.618 * rng, 2)
+                setup_label = "916 V2 Fib 1.618"
+            else:
+                risk_amt = 0.50 * rng
+                sl_px = round(max(0.05, entry_px - risk_amt), 2)
+                tp_px = round(entry_px + 1.5 * risk_amt, 2)
+                setup_label = "916 V2 50% 1.5R"
+            risk_amt = max(1.0, entry_px - sl_px)
+
+        be_locked = False
+        exit_px = entry_px
+        exit_ts = entry_ts
+        exit_reason = "EOD EXIT"
+
+        post_ts = [t for t in sorted(w_map.keys()) if t > entry_ts and w_map[t]["_hhmm"] <= 1515]
+        if not post_ts:
+            post_ts = [t for t in sorted(w_map.keys()) if t >= entry_ts]
+
+        for t in post_ts:
+            b = w_map[t]
+            hi = float(b["high"])
+            lo = float(b["low"])
+            if lo <= sl_px:
+                exit_px = sl_px
+                exit_ts = t
+                exit_reason = "BE HIT" if be_locked else "SL HIT"
+                break
+            if hi >= tp_px:
+                exit_px = tp_px
+                exit_ts = t
+                exit_reason = "TP HIT"
+                break
+            if cap_sl_25_v3b and not be_locked and hi >= entry_px + risk_amt:
+                be_locked = True
+                sl_px = round(entry_px + 1.0, 2)
+            exit_px = float(b["close"])
+            exit_ts = t
+
+        pts = round(exit_px - entry_px, 2)
+        pnl = round(pts * lot_size, 2)
+        trades_out.append(
+            {
+                "option_symbol": w_sym,
+                "date": trade_date,
+                "expiry_date": expiry_date,
+                "strike": w_strike,
+                "option_type": winner_side,
+                "setup": setup_label,
+                "entry_ts": entry_ts,
+                "entry_time": datetime.fromtimestamp(entry_ts, tz=IST).strftime("%H:%M"),
+                "entry_price": round(entry_px, 2),
+                "sl_price": round(sl_px, 2),
+                "target_price": round(tp_px, 2),
+                "exit_ts": exit_ts,
+                "exit_time": datetime.fromtimestamp(exit_ts, tz=IST).strftime("%H:%M"),
+                "exit_price": round(exit_px, 2),
+                "exit_reason": exit_reason,
+                "points": pts,
+                "pnl": pnl,
+            }
+        )
+
+        df_ind = compute_v4_option_indicators(w_records, {})
+        candles_out = _df_to_chart_candles(df_ind) if not df_ind.empty else []
+        contract_obj = {
+            "symbol": w_sym,
+            "date": trade_date,
+            "expiry_date": expiry_date,
+            "strike": w_strike,
+            "option_type": winner_side,
+            "candle_count": len(candles_out),
+            "trade_count": len(trades_out),
+            "candles": candles_out,
+            "trades": trades_out,
+        }
+        return trades_out, contract_obj
+
+    # No entry triggered: return CE (or PE) chart preview if available
+    preview_sym = ce_sym or pe_sym
+    preview_recs = ce_records if ce_sym and ce_records else pe_records
+    preview_side = "CE" if (ce_sym and ce_records) else "PE"
+    preview_strike = strike_ce if preview_side == "CE" else strike_pe
+    if preview_sym and preview_recs:
+        df_ind = compute_v4_option_indicators(preview_recs, {})
+        candles_out = _df_to_chart_candles(df_ind) if not df_ind.empty else []
+        return [], {
+            "symbol": str(preview_sym),
+            "date": trade_date,
+            "expiry_date": expiry_date,
+            "strike": preview_strike,
+            "option_type": preview_side,
+            "candle_count": len(candles_out),
+            "trade_count": 0,
+            "candles": candles_out,
+            "trades": [],
+        }
+    return [], None
+
+
+def _df_to_chart_candles(df_ind: pd.DataFrame) -> list[dict[str, Any]]:
+    """Convert indicator DataFrame into chart-ready candle dicts matching ExpiredCandlePoint."""
+    out: list[dict[str, Any]] = []
+    for _, r in df_ind.iterrows():
+        ts_obj = r["timestamp"]
+        out.append(
+            {
+                "time": int(ts_obj.timestamp()),
+                "timestamp": ts_obj.isoformat(),
+                "date": ts_obj.strftime("%Y-%m-%d"),
+                "time_str": ts_obj.strftime("%H:%M"),
+                "open": round(float(r["open"]), 2),
+                "high": round(float(r["high"]), 2),
+                "low": round(float(r["low"]), 2),
+                "close": round(float(r["close"]), 2),
+                "volume": int(r.get("volume", 0) or 0),
+                "opt_vwap": round(float(r.get("opt_vwap", r["close"])), 2),
+                "opt_ema": round(float(r.get("opt_ema", r["close"])), 2),
+                "opt_atr": round(float(r.get("opt_atr", 0.0) or 0.0), 2),
+                "opt_rsi": round(float(r.get("opt_rsi", 50.0) or 50.0), 2),
+                "signal_buy": False,
+                "marker_type": None,
+                "marker_price": None,
+            }
+        )
+    return out
+
+
 def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
-    """Step 2 & 3: Quota-safe batch backtest on Auto-ATM single-day contracts (12:00 PM entry cutoff)."""
+    """Step 2 & 3: Quota-safe batch backtest on Auto-ATM single-day contracts (V5 5m or 916 Fib 1m)."""
     underlying = str(payload.get("underlying", "NSE:NIFTY50-INDEX"))
     resolution = str(payload.get("resolution", "5"))
     days = payload.get("days") or []
@@ -1424,6 +1812,9 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
     elif plan_mode == "STANDARD":
         max_uncached_calls = 10
     params = dict(payload.get("params") or {})
+    strategy_id = str(payload.get("strategy_id") or params.get("strategy_id") or "OPTION_VWAP_V5").upper()
+    if strategy_id == "FIB_916":
+        resolution = "1"
     # Enforce updated 1-lot + Futures VWAP confirmation defaults if not overridden
     params.setdefault("start_hour", 9)
     params.setdefault("start_min", 19)
@@ -1446,6 +1837,139 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
 
     if not days:
         raise ValueError("Select at least one trading day from Step 1 to backtest.")
+
+    if strategy_id == "FIB_916":
+        lot_size = int(params.get("lot_size", 65))
+        cutoff_hhmm = int(params.get("end_hour", 11)) * 100 + int(params.get("end_min", 30))
+        cap_sl_25_v3b = bool(params.get("fib_cap_sl_25", False))
+        skip_0dte_expiry = bool(params.get("skip_0dte_expiry", False))
+        entry_mode = str(params.get("fib_entry_mode", "CLOSE")).upper()
+        fib_trades: list[dict[str, Any]] = []
+        fib_contracts: list[dict[str, Any]] = []
+        fib_cache_hits = 0
+        fib_api_calls = 0
+        fib_skipped = 0
+        fib_no_data = 0
+        active_map_fib: dict[tuple[int, str], str] | None = None
+
+        for d_obj in days:
+            trade_date = str(d_obj["date"])
+            expiry_date = str(d_obj["expiry_date"])
+            if skip_0dte_expiry and trade_date == expiry_date:
+                continue
+            d_bias = str(d_obj.get("spot_bias", "NEUTRAL")).upper()
+            if d_bias == "NEUTRAL" and skip_neutral_days:
+                continue
+
+            want_ce = d_bias == "CALL" or (d_bias == "NEUTRAL" and not skip_neutral_days)
+            want_pe = d_bias == "PUT" or (d_bias == "NEUTRAL" and not skip_neutral_days)
+
+            strike_ce = _safe_float(d_obj.get("ce_strike")) or _safe_float(d_obj.get("atm_strike"))
+            strike_pe = _safe_float(d_obj.get("pe_strike")) or _safe_float(d_obj.get("atm_strike"))
+            ce_sym = (str(d_obj.get("ce_symbol")) if d_obj.get("ce_symbol") else None) if want_ce else None
+            pe_sym = (str(d_obj.get("pe_symbol")) if d_obj.get("pe_symbol") else None) if want_pe else None
+            is_active_c = bool(d_obj.get("is_active")) or (expiry_date >= _today_ist_str())
+
+            if ((want_ce and not ce_sym) or (want_pe and not pe_sym)) and (strike_ce is not None or strike_pe is not None):
+                if is_active_c:
+                    if active_map_fib is None:
+                        f_cli = get_fyers_client_if_connected()
+                        _, active_map_fib = _fetch_active_optionchain_map(f_cli, underlying) if f_cli else (None, {})
+                    if want_ce and not ce_sym and strike_ce is not None:
+                        ce_sym = active_map_fib.get((int(round(strike_ce)), "CE"))
+                    if want_pe and not pe_sym and strike_pe is not None:
+                        pe_sym = active_map_fib.get((int(round(strike_pe)), "PE"))
+                else:
+                    if max_uncached_calls is not None and fib_api_calls >= max_uncached_calls:
+                        fib_skipped += 1
+                        continue
+                    c_res = fetch_expired_contracts_v3(underlying, expiry_date, "ALL")
+                    if want_ce and not ce_sym and strike_ce is not None:
+                        ce_sym = _match_strike_symbol(c_res["contracts"], int(round(strike_ce)), "CE")
+                    if want_pe and not pe_sym and strike_pe is not None:
+                        pe_sym = _match_strike_symbol(c_res["contracts"], int(round(strike_pe)), "PE")
+
+            ce_recs: list[dict[str, Any]] = []
+            pe_recs: list[dict[str, Any]] = []
+            day_from_cache = True
+            for sym_item, target_list in [(ce_sym, ce_recs), (pe_sym, pe_recs)]:
+                if not sym_item:
+                    continue
+                is_c = get_cached_expired_daily(sym_item, "1", trade_date) is not None
+                if not is_c and not is_active_c and max_uncached_calls is not None and fib_api_calls >= max_uncached_calls:
+                    fib_skipped += 1
+                    continue
+                recs, fc, u_api = fetch_expired_daily_candles_cached(sym_item, "1", trade_date, expiry_date=expiry_date)
+                if not recs:
+                    fib_no_data += 1
+                    continue
+                target_list.extend(recs)
+                if fc:
+                    fib_cache_hits += 1
+                elif u_api:
+                    fib_api_calls += 1
+                    day_from_cache = False
+
+            t_list, c_obj = _simulate_fib_916_day(
+                trade_date=trade_date,
+                expiry_date=expiry_date,
+                strike_ce=strike_ce,
+                strike_pe=strike_pe,
+                ce_sym=ce_sym,
+                pe_sym=pe_sym,
+                ce_records=ce_recs,
+                pe_records=pe_recs,
+                lot_size=lot_size,
+                cutoff_hhmm=cutoff_hhmm,
+                spot_bias=d_bias,
+                skip_neutral_days=skip_neutral_days,
+                cap_sl_25_v3b=cap_sl_25_v3b,
+                entry_mode=entry_mode,
+            )
+            fib_trades.extend(t_list)
+            if c_obj is not None:
+                c_obj["from_cache"] = day_from_cache
+                fib_contracts.append(c_obj)
+
+        fib_trades.sort(key=lambda t: (t["entry_ts"], t["option_symbol"]))
+        tot_t = len(fib_trades)
+        w_t = [t for t in fib_trades if t["pnl"] > 0]
+        l_t = [t for t in fib_trades if t["pnl"] < 0]
+        wr = round((len(w_t) / tot_t) * 100.0, 2) if tot_t > 0 else 0.0
+        n_pts = round(sum(t["points"] for t in fib_trades), 2)
+        n_pnl = round(sum(t["pnl"] for t in fib_trades), 2)
+        g_prof = sum(t["pnl"] for t in w_t)
+        g_loss = abs(sum(t["pnl"] for t in l_t))
+        pf = round(g_prof / g_loss, 2) if g_loss > 0 else (99.9 if g_prof > 0 else 0.0)
+        c_p = 0.0
+        pk = 0.0
+        m_dd = 0.0
+        for t in fib_trades:
+            c_p += t["pnl"]
+            pk = max(pk, c_p)
+            m_dd = max(m_dd, pk - c_p)
+
+        return {
+            "summary": {
+                "total_trades": tot_t,
+                "winning_trades": len(w_t),
+                "losing_trades": len(l_t),
+                "win_rate": wr,
+                "net_points": n_pts,
+                "net_pnl": n_pnl,
+                "max_drawdown": round(m_dd, 2),
+                "profit_factor": pf,
+                "contracts_tested": len(fib_contracts),
+                "cache_hits": fib_cache_hits,
+                "api_calls": fib_api_calls,
+                "skipped_due_to_batch_limit": fib_skipped,
+                "no_data_count": fib_no_data,
+            },
+            "setup_breakdown": _build_setup_breakdown(fib_trades),
+            "quota": get_expired_quota_status(),
+            "contracts": fib_contracts,
+            "trades": fib_trades,
+        }
 
     spot_bias_mode = str(params.get("spot_bias_mode", "Morning Free + V11 HTF"))
     require_spot_or_breakout = bool(params.get("require_spot_or_breakout", False))
@@ -1579,6 +2103,9 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
             cache_hits += 1
         elif used_expired_api:
             api_calls += 1
+
+        if not records:
+            continue
 
         df_ind = compute_v4_option_indicators(records, params)
         candles_out, trades_out = backtest_single_expired_contract(
