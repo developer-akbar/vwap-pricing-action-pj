@@ -26,19 +26,27 @@ import type {
   ScannedTradingDay,
 } from '../types';
 
-function formatIstDate(d: Date): string {
-  const ist = new Date(d.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-  const yyyy = ist.getFullYear();
-  const mm = String(ist.getMonth() + 1).padStart(2, '0');
-  const dd = String(ist.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
+type Period = '1M' | '3M' | '6M' | '1Y' | 'Today' | 'Last year';
+
+function periodDates(period: Period, now = new Date()) {
+  // Use UTC date operations on the IST calendar, independent of browser time zone.
+  const end = new Date(now.getTime() + 330 * 60000);
+  const closed = end.getUTCHours() * 60 + end.getUTCMinutes() >= 930;
+  if (period === 'Last year') {
+    const year = end.getUTCFullYear() - 1;
+    return { from: year + '-01-01', to: year + '-12-31', closed };
+  }
+  if (!closed && period !== 'Today') end.setUTCDate(end.getUTCDate() - 1);
+  const start = new Date(end);
+  if (period !== 'Today') {
+    const months = period === '1Y' ? 12 : parseInt(period, 10);
+    const last = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() - months + 1, 0));
+    start.setUTCMonth(end.getUTCMonth() - months, Math.min(end.getUTCDate(), last.getUTCDate()));
+    start.setUTCDate(start.getUTCDate() + 1);
+  }
+  return { from: start.toISOString().slice(0, 10), to: end.toISOString().slice(0, 10), closed };
 }
 
-function getYesterdayIst(): string {
-  const d = new Date();
-  d.setDate(d.getDate() - 1);
-  return formatIstDate(d);
-}
 
 function formatTradingViewExpiry(underlying: string, expiryDateStr: string, fyersSymbol?: string): string {
   if (!expiryDateStr || expiryDateStr.length < 10) return expiryDateStr;
@@ -80,9 +88,9 @@ function formatIstTick(time: Time): string {
 
 export const Fib916Backtester: React.FC = () => {
   const [underlying, setUnderlying] = useState<'NSE:NIFTY50-INDEX' | 'BSE:SENSEX-INDEX'>('NSE:NIFTY50-INDEX');
-  const [rangeFrom, setRangeFrom] = useState<string>('2026-09-28');
-  const [rangeTo, setRangeTo] = useState<string>(getYesterdayIst());
-  const [activePreset, setActivePreset] = useState<'1M' | '3M' | '6M' | '1Y' | 'CUSTOM'>('3M');
+  const [rangeFrom, setRangeFrom] = useState(() => periodDates('3M').from);
+  const [rangeTo, setRangeTo] = useState(() => periodDates('3M').to);
+  const [activePreset, setActivePreset] = useState<Period | 'CUSTOM'>('3M');
 
   const [scanning, setScanning] = useState(false);
   const [scannedDays, setScannedDays] = useState<ScannedTradingDay[]>([]);
@@ -152,16 +160,11 @@ export const Fib916Backtester: React.FC = () => {
     setResult(null);
   }, [underlying, rangeFrom, rangeTo, strikeOffset]);
 
-  const applyPeriodPreset = (preset: '1M' | '3M' | '6M' | '1Y') => {
-    const endDt = new Date();
-    endDt.setDate(endDt.getDate() - 1);
-    const startDt = new Date(endDt);
-    if (preset === '1M') startDt.setMonth(startDt.getMonth() - 1);
-    else if (preset === '3M') startDt.setMonth(startDt.getMonth() - 3);
-    else if (preset === '6M') startDt.setMonth(startDt.getMonth() - 6);
-    else startDt.setFullYear(startDt.getFullYear() - 1);
-    setRangeFrom(formatIstDate(startDt));
-    setRangeTo(formatIstDate(endDt));
+  const applyPeriodPreset = (preset: Period) => {
+    const dates = periodDates(preset);
+    setRangeFrom(dates.from);
+    setRangeTo(dates.to);
+    setError(preset === 'Today' && !dates.closed ? 'Today becomes available after the regular 15:30 IST close.' : null);
     setActivePreset(preset);
   };
 
@@ -515,7 +518,7 @@ export const Fib916Backtester: React.FC = () => {
     const headers = [
       'date', 'expiry_date', 'tv_expiry', 'tv_symbol', 'fyers_symbol', 'ce_symbol', 'pe_symbol', 'side',
       'setup', 'sim_mode', 'bias_source', 'trigger_time', 'entry_time', 'entry_price', 'original_sl',
-      'sl_price', 'target_price', 'exit_time', 'exit_price', 'exit_reason', 'lot_size',
+      'sl_price', 'target_price', 'target_miss_min', 'target_miss_max', 'exit_time', 'exit_price', 'exit_reason', 'lot_size',
       'gross_points', 'gross_pnl', 'costs_rs', 'net_points', 'net_pnl',
     ];
     const rows = result.trades.map((t) => {
@@ -524,7 +527,7 @@ export const Fib916Backtester: React.FC = () => {
       return [
         t.date, t.expiry_date, tvExp, tvSym, t.option_symbol, t.ce_symbol ?? '', t.pe_symbol ?? '', t.option_type,
         t.setup, t.sim_mode ?? '', t.bias_source ?? '', t.trigger_time ?? t.entry_time, t.entry_time, t.entry_price,
-        t.original_sl ?? t.sl_price, t.sl_price, t.target_price, t.exit_time, t.exit_price, t.exit_reason,
+        t.original_sl ?? t.sl_price, t.sl_price, t.target_price, t.target_miss_min ?? "", t.target_miss_max ?? "", t.exit_time, t.exit_price, t.exit_reason,
         t.lot_size, t.gross_points ?? t.points, t.gross_pnl ?? t.pnl, t.costs_rs ?? 0, t.net_points ?? t.points, t.net_pnl ?? t.pnl,
       ];
     });
@@ -578,7 +581,7 @@ export const Fib916Backtester: React.FC = () => {
           <div>
             <label className="mb-1 block text-[11px] text-gray-400">Quick Period</label>
             <div className="flex rounded-lg border border-gray-700 bg-[#0B0F19] p-0.5 text-[11px]">
-              {(['1M', '3M', '6M', '1Y'] as const).map((p) => (
+              {(['1M', '3M', '6M', '1Y', 'Last year', 'Today'] as const).map((p) => (
                 <button
                   key={p}
                   type="button"
@@ -743,6 +746,8 @@ export const Fib916Backtester: React.FC = () => {
               </div>
             )}
 
+            <details open>
+              <summary className="cursor-pointer py-2 text-xs font-semibold text-cyan-300">Trading days ({scannedDays.length})</summary>
             <div className="w-full max-h-60 overflow-auto rounded-lg border border-gray-800 bg-[#0B0F19]">
               <table className="w-full text-left text-xs">
                 <thead className="sticky top-0 border-b border-gray-800 bg-[#111827] text-[11px] uppercase text-gray-400">
@@ -781,9 +786,7 @@ export const Fib916Backtester: React.FC = () => {
                       <td className="px-3 py-1.5">
                         <span
                           className={`rounded px-2 py-0.5 text-[10px] font-bold ${
-                            !skipNeutralDays
-                              ? 'bg-gray-800 text-gray-400'
-                              : d.spot_bias === 'CALL'
+                            d.spot_bias === 'CALL'
                                 ? 'bg-emerald-500/20 text-emerald-300'
                                 : d.spot_bias === 'PUT'
                                   ? 'bg-rose-500/20 text-rose-300'
@@ -829,6 +832,7 @@ export const Fib916Backtester: React.FC = () => {
                 </tbody>
               </table>
             </div>
+            </details>
           </div>
         )}
       </div>
@@ -1017,7 +1021,10 @@ export const Fib916Backtester: React.FC = () => {
 
           {/* Applied Settings, Skip Reasons & Quota Reconciliation */}
           {(result.applied_settings || result.skip_summary || result.quota_reconciliation) && (
-            <div className="rounded-xl border border-gray-800 bg-[#111827] p-3.5 text-[11px] text-gray-300 space-y-2">
+            <details className="rounded-xl border border-gray-800 bg-[#111827] p-3.5 text-[11px] text-gray-300 space-y-2">
+              <summary className="cursor-pointer font-semibold text-cyan-300">
+                Run details · {result.day_statuses?.length ?? 0} sessions · {result.day_statuses?.filter(d => d.status !== 'TRADED').length ?? 0} skipped or without trades
+              </summary>
               {result.applied_settings && (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-semibold text-cyan-300">Applied:</span>
@@ -1060,7 +1067,7 @@ export const Fib916Backtester: React.FC = () => {
                     ))}
                 </div>
               )}
-            </div>
+            </details>
           )}
 
           {equitySvg && (
@@ -1159,6 +1166,7 @@ export const Fib916Backtester: React.FC = () => {
                     <th className="px-3 py-2">Setup / Source</th>
                     <th className="px-3 py-2">Trigger / Entry</th>
                     <th className="px-3 py-2">Orig SL / Trail SL / TP</th>
+                    <th className="px-3 py-2" title="Net losses only. Distance from best premium during trade to target. A range means the exit minute high may have occurred after the stop.">Target missed (pts)</th>
                     <th className="px-3 py-2">Exit</th>
                     <th className="px-3 py-2">Reason</th>
                     <th className="px-3 py-2 text-right">Gross ₹</th>
@@ -1197,6 +1205,11 @@ export const Fib916Backtester: React.FC = () => {
                         </td>
                         <td className="whitespace-nowrap px-3 py-2 font-mono text-gray-200">{t.trigger_time ?? t.entry_time} ({t.entry_price})</td>
                         <td className="whitespace-nowrap px-3 py-2 font-mono text-gray-400">{t.original_sl ?? t.sl_price} / {t.sl_price} / {t.target_price}</td>
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-amber-300">
+                          {t.target_miss_min == null || t.target_miss_max == null ? '—' :
+                            t.target_miss_min === t.target_miss_max ? t.target_miss_min.toFixed(2) :
+                            t.target_miss_min.toFixed(2) + '–' + t.target_miss_max.toFixed(2)}
+                        </td>
                         <td className="whitespace-nowrap px-3 py-2 font-mono text-gray-200">{t.exit_time} ({t.exit_price})</td>
                         <td className="whitespace-nowrap px-3 py-2 font-semibold text-gray-200">{t.exit_reason}</td>
                         <td className={`whitespace-nowrap px-3 py-2 text-right font-mono font-bold ${(t.gross_pnl ?? t.pnl) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>

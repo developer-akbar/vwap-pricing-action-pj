@@ -357,6 +357,8 @@ export interface ExpiredTradeRow {
   trigger_time?: string;
   entry_ts: number;
   entry_price: number;
+  target_miss_min?: number | null;
+  target_miss_max?: number | null;
   original_sl?: number;
   sl_price: number;
   target_price: number;

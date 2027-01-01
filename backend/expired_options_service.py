@@ -1178,11 +1178,14 @@ def scan_trading_days_v3(
     except ValueError as exc:
         raise ValueError("Dates must be formatted as YYYY-MM-DD.") from exc
 
-    max_end = datetime.now(IST).date() - timedelta(days=1)
-    if end_dt > max_end:
-        end_dt = max_end
+    now = datetime.now(IST)
+    yesterday = now.date() - timedelta(days=1)
+    max_end = now.date() if resolution == "1" and now.time() >= dt_time(15, 30) else yesterday
+    if resolution == "1" and end_dt > max_end:
+        raise ValueError("Choose a completed date. Today becomes available after 15:30 IST.")
+    end_dt = min(end_dt, max_end)
     if start_dt > end_dt:
-        start_dt = end_dt - timedelta(days=30)
+        raise ValueError("Start date must be on or before the end date.")
 
     start_str = start_dt.strftime("%Y-%m-%d")
     end_str = end_dt.strftime("%Y-%m-%d")
@@ -1232,7 +1235,7 @@ def scan_trading_days_v3(
     if cached_days_map:
         min_c = min(cached_days_map.keys())
         max_c = max(cached_days_map.keys())
-        if min_c <= (start_dt + timedelta(days=4)).strftime("%Y-%m-%d") and max_c >= (end_dt - timedelta(days=4)).strftime("%Y-%m-%d"):
+        if (resolution != "1" or max_c == end_str) and min_c <= (start_dt + timedelta(days=4)).strftime("%Y-%m-%d") and max_c >= (end_dt - timedelta(days=4)).strftime("%Y-%m-%d"):
             ordered = [cached_days_map[k] for k in sorted(cached_days_map.keys())]
             return {
                 "underlying": underlying,
@@ -1279,13 +1282,13 @@ def scan_trading_days_v3(
                 fut_by_date[str(fd_str)] = fg.sort_values("timestamp").reset_index(drop=True)
 
     # Fetch expiries covering [start_dt, end_dt + 45d] so nearest listed expiry >= session is found even beyond range_to
-    exp_range_to = min(end_dt + timedelta(days=45), max_end).strftime("%Y-%m-%d")
-    exp_res = fetch_expiry_dates_v3(
-        symbol=underlying,
-        range_from=start_str,
-        range_to=exp_range_to,
-    )
-    expiry_dates = exp_res["expiry_dates"]
+    # Expired history excludes today. A same-day scan uses the active chain only.
+    expiry_dates = []
+    if start_dt <= yesterday:
+        exp_range_to = min(end_dt + timedelta(days=45), yesterday).isoformat()
+        expiry_dates = fetch_expiry_dates_v3(
+            symbol=underlying, range_from=start_str, range_to=exp_range_to
+        )["expiry_dates"]
     today_str = _today_ist_str()
     active_exp_iso, active_sym_map = (
         _fetch_active_optionchain_map(fyers, underlying)
@@ -1324,6 +1327,8 @@ def scan_trading_days_v3(
                 continue
 
             day_df = day_df.sort_values("timestamp").reset_index(drop=True)
+            if resolution == "1" and date_str == today_str and day_df.iloc[0]["time_obj"] != dt_time(9, 15):
+                raise ValueError("Today’s 09:15 IST opening candle is unavailable. Retry later.")
             spot_open = round(float(day_df.iloc[0]["open"]), 2)
             breakout_time: str | None = None
             breakout_spot = spot_open
@@ -1713,7 +1718,9 @@ def _fetch_fib916_candles_strict(
         f_cli = get_fyers_client_if_connected()
         if f_cli is None:
             raise ValueError("Fyers API is not connected. Please connect your Fyers token in Fyers & Manual first.")
-        _, active_map = _fetch_active_optionchain_map(f_cli, underlying)
+        chain_expiry, active_map = _fetch_active_optionchain_map(f_cli, underlying)
+        if chain_expiry != expiry_date:
+            raise ValueError("Active chain expiry changed. Rescan before downloading candles.")
         option_symbol = active_map.get((int(strike), opt_type.upper()))
     else:
         if max_uncached_remaining is not None and max_uncached_remaining <= 0:
@@ -1753,6 +1760,19 @@ def _fetch_fib916_candles_strict(
         if resp.get("s") != "ok":
             raise ValueError(f"Fyers history() failed for active {option_symbol} ({trade_date}): {resp}")
         records = _candles_to_records(resp.get("candles") or [])
+        if trade_date == today_str:
+            start = int(datetime.strptime(trade_date, "%Y-%m-%d").replace(tzinfo=IST, hour=9, minute=15).timestamp())
+            expected = range(start, start + 375 * 60, 60)
+            unique = {}
+            for row in records:
+                ts = row["time"]
+                if start <= ts < expected.stop:
+                    if ts in unique and unique[ts] != row:
+                        raise ValueError(f"Conflicting FYERS candles at {ts}. Retry preparation later.")
+                    unique[ts] = row
+            records = [unique[t] for t in sorted(unique)]
+            if datetime.now(IST).time() < dt_time(15, 30) or sorted(r["time"] for r in records) != list(expected):
+                raise ValueError("Today’s 09:15–15:29 IST candles are incomplete. Retry preparation later.")
         if records:
             save_cached_fib916_candles(underlying, expiry_date, strike, opt_type, "1", trade_date, records, option_symbol)
         return records, option_symbol, False, stats
@@ -1823,6 +1843,20 @@ def _compute_fib_916_levels(bar_0915: dict[str, Any], fib_ext: float = 1.618) ->
         "target": target,
         "setup": setup,
     }
+
+
+def _target_miss(bars, start, end, fill, target, stop, reason):
+    # The exit minute's high may be after the stop. Report bounds in premium points.
+    best = max([fill, float(bars[end]["open"])] +
+               [float(b["high"]) for t, b in bars.items() if start <= t < end])
+    possible = best
+    if reason == "TP HIT":
+        return 0.0, 0.0
+    if reason == "EOD EXIT":
+        best = possible = max(best, float(bars[end]["high"]))
+    elif start == end or float(bars[end]["open"]) > stop:
+        possible = max(best, float(bars[end]["high"]))
+    return round(max(0, target - possible), 2), round(max(0, target - best), 2)
 
 
 def _simulate_fib_916_day(
@@ -2125,10 +2159,14 @@ def _simulate_fib_916_day(
     costs_rs = round((2.0 * brokerage_per_order) + (turnover * (taxes_pct / 100.0)) + (slippage_pts * lot_size), 2)
     net_pnl = round(gross_pnl - costs_rs, 2)
     net_pts = round(net_pnl / lot_size, 2) if lot_size > 0 else gross_pts
+    miss_min, miss_max = (_target_miss(w_map, entry_ts, exit_ts, entry_px, tp_px, sl_px, exit_reason)
+                          if net_pnl < 0 else (None, None))
     trigger_time_str = datetime.fromtimestamp(entry_ts, tz=IST).strftime("%H:%M")
 
     trades_out = [
         {
+            "target_miss_min": miss_min,
+            "target_miss_max": miss_max,
             "option_symbol": w_sym,
             "ce_symbol": ce_sym,
             "pe_symbol": pe_sym,
