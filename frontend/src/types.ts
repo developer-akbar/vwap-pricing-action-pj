@@ -345,13 +345,19 @@ export interface ExpiredCandlePoint {
 export interface ExpiredTradeRow {
   expiry_date: string;
   option_symbol: string;
+  ce_symbol?: string | null;
+  pe_symbol?: string | null;
   strike: number | null;
   option_type: string;
   date: string;
   setup: string;
+  sim_mode?: string;
+  bias_source?: string;
   entry_time: string;
+  trigger_time?: string;
   entry_ts: number;
   entry_price: number;
+  original_sl?: number;
   sl_price: number;
   target_price: number;
   exit_time: string;
@@ -359,12 +365,19 @@ export interface ExpiredTradeRow {
   exit_price: number;
   exit_reason: string;
   points: number;
+  gross_points?: number;
+  gross_pnl?: number;
+  costs_rs?: number;
+  net_points?: number;
+  net_pnl?: number;
   lot_size: number;
   pnl: number;
 }
 
 export interface ExpiredContractResult {
   symbol: string;
+  ce_symbol?: string | null;
+  pe_symbol?: string | null;
   date?: string;
   expiry_date: string;
   strike: number | null;
@@ -372,6 +385,9 @@ export interface ExpiredContractResult {
   from_cache: boolean;
   candle_count: number;
   trade_count: number;
+  gross_pnl?: number;
+  costs_rs?: number;
+  net_pnl?: number;
   candles: ExpiredCandlePoint[];
   trades: ExpiredTradeRow[];
 }
@@ -392,6 +408,9 @@ export interface ExpiredBacktestResponse {
     winning_trades: number;
     losing_trades: number;
     win_rate: number;
+    gross_points?: number;
+    gross_pnl?: number;
+    total_costs?: number;
     net_points: number;
     net_pnl: number;
     max_drawdown: number;
@@ -400,7 +419,23 @@ export interface ExpiredBacktestResponse {
     cache_hits: number;
     api_calls: number;
     skipped_due_to_batch_limit?: number;
+    no_data_count?: number;
+    ambiguous_count?: number;
+    incomplete_count?: number;
   };
+  applied_settings?: Record<string, unknown>;
+  skip_summary?: Record<string, number>;
+  day_statuses?: Array<{
+    date: string;
+    expiry_date?: string;
+    status: string;
+    reason: string;
+    ce_symbol?: string | null;
+    pe_symbol?: string | null;
+    bias_source?: string;
+    sim_mode?: string;
+  }>;
+  quota_reconciliation?: Record<string, number>;
   setup_breakdown?: SetupBreakdownItem[];
   quota: ExpiredQuota;
   contracts: ExpiredContractResult[];
@@ -418,6 +453,7 @@ export interface ScannedTradingDay {
   ce_strike?: number;
   pe_strike?: number;
   spot_bias: 'CALL' | 'PUT' | 'NEUTRAL';
+  bias_source?: string;
   ce_symbol: string | null;
   pe_symbol: string | null;
   ce_cached: boolean;

@@ -201,6 +201,19 @@ def init_db() -> None:
                 PRIMARY KEY (option_symbol, resolution, trade_date)
             );
 
+            CREATE TABLE IF NOT EXISTS fib916_candles_cache (
+                underlying TEXT NOT NULL,
+                expiry_date TEXT NOT NULL,
+                strike INTEGER NOT NULL,
+                option_type TEXT NOT NULL,
+                resolution TEXT NOT NULL,
+                trade_date TEXT NOT NULL,
+                option_symbol TEXT NOT NULL,
+                candles_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (underlying, expiry_date, strike, option_type, resolution, trade_date)
+            );
+
             CREATE TABLE IF NOT EXISTS fyers_daily_api_usage (
                 usage_date TEXT PRIMARY KEY,
                 request_count INTEGER NOT NULL DEFAULT 0
@@ -553,6 +566,96 @@ def list_cached_expired_daily_keys(resolution: str) -> set[tuple[str, str]]:
             (resolution,),
         ).fetchall()
         return {(str(r["option_symbol"]), str(r["trade_date"])) for r in rows}
+
+
+def get_cached_fib916_candles(
+    underlying: str,
+    expiry_date: str,
+    strike: int,
+    option_type: str,
+    resolution: str,
+    trade_date: str,
+) -> list[dict[str, Any]] | None:
+    """Return cached 1m candles strictly keyed by (underlying, expiry, strike, side, resolution, session)."""
+    candles, _ = get_cached_fib916_entry(
+        underlying, expiry_date, strike, option_type, resolution, trade_date
+    )
+    return candles
+
+
+def get_cached_fib916_entry(
+    underlying: str,
+    expiry_date: str,
+    strike: int,
+    option_type: str,
+    resolution: str,
+    trade_date: str,
+) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """Return (candles, option_symbol) from fib916_candles_cache, or (None, None)."""
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT candles_json, option_symbol FROM fib916_candles_cache
+            WHERE underlying = ? AND expiry_date = ? AND strike = ? AND option_type = ?
+              AND resolution = ? AND trade_date = ?
+            """,
+            (underlying, expiry_date, int(strike), option_type.upper(), str(resolution), trade_date),
+        ).fetchone()
+        if not row:
+            return None, None
+        return json.loads(row["candles_json"]), (str(row["option_symbol"]) if row["option_symbol"] else None)
+
+
+def save_cached_fib916_candles(
+    underlying: str,
+    expiry_date: str,
+    strike: int,
+    option_type: str,
+    resolution: str,
+    trade_date: str,
+    candles: list[dict[str, Any]],
+    option_symbol: str = "",
+) -> None:
+    """Persist 1m candles strictly keyed by (underlying, expiry, strike, side, resolution, session)."""
+    if not candles:
+        return
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO fib916_candles_cache (
+                underlying, expiry_date, strike, option_type, resolution, trade_date,
+                option_symbol, candles_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                underlying,
+                expiry_date,
+                int(strike),
+                option_type.upper(),
+                str(resolution),
+                trade_date,
+                option_symbol,
+                json.dumps(candles),
+                now_iso,
+            ),
+        )
+
+
+def list_cached_fib916_keys(underlying: str, resolution: str = "1") -> set[tuple[str, int, str, str]]:
+    """Return set of (expiry_date, strike, option_type, trade_date) cached for FIB_916."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT expiry_date, strike, option_type, trade_date FROM fib916_candles_cache
+            WHERE underlying = ? AND resolution = ?
+            """,
+            (underlying, str(resolution)),
+        ).fetchall()
+        return {
+            (str(r["expiry_date"]), int(r["strike"]), str(r["option_type"]).upper(), str(r["trade_date"]))
+            for r in rows
+        }
 
 
 def get_cached_expired_contracts(underlying: str, expiry_date: str) -> list[dict[str, Any]] | None:

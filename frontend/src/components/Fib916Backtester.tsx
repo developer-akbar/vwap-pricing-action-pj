@@ -101,6 +101,11 @@ export const Fib916Backtester: React.FC = () => {
   const [fibExt, setFibExt] = useState<number>(1.618);
   const [cutoffTime, setCutoffTime] = useState<string>('11:30');
   const [skip0DteExpiry, setSkip0DteExpiry] = useState<boolean>(false);
+  const [simMode, setSimMode] = useState<'REALISTIC' | 'PINE_COMPATIBLE'>('REALISTIC');
+  const [allowSimultaneousTouch, setAllowSimultaneousTouch] = useState<boolean>(false);
+  const [brokeragePerOrder, setBrokeragePerOrder] = useState<number>(20);
+  const [taxesPct, setTaxesPct] = useState<number>(0.1);
+  const [slippagePts, setSlippagePts] = useState<number>(0);
   const lotSize = underlying.includes('SENSEX') ? 20 : 65;
 
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
@@ -108,6 +113,13 @@ export const Fib916Backtester: React.FC = () => {
   useEffect(() => {
     api.getExpiredQuota().then(setQuota).catch(() => {});
   }, []);
+
+  // Invalidate stale scans & results whenever Step 1 scan inputs change
+  useEffect(() => {
+    setScannedDays([]);
+    setSelectedDates({});
+    setResult(null);
+  }, [underlying, rangeFrom, rangeTo, strikeOffset]);
 
   const applyPeriodPreset = (preset: '1M' | '3M' | '6M' | '1Y') => {
     const endDt = new Date();
@@ -183,7 +195,11 @@ export const Fib916Backtester: React.FC = () => {
           fib_entry_mode: 'TOUCH',
           fib_ext: fibExt,
           skip_0dte_expiry: skip0DteExpiry,
-          lot_size: lotSize,
+          sim_mode: simMode,
+          allow_simultaneous_touch: allowSimultaneousTouch,
+          brokerage_per_order: brokeragePerOrder,
+          taxes_pct: taxesPct,
+          slippage_pts: slippagePts,
         },
       });
       setResult(res);
@@ -397,15 +413,19 @@ export const Fib916Backtester: React.FC = () => {
   const handleExportCsv = () => {
     if (!result) return;
     const headers = [
-      'date', 'expiry_date', 'tv_expiry', 'tv_symbol', 'fyers_symbol', 'side', 'setup',
-      'entry_time', 'entry_price', 'sl_price', 'target_price', 'exit_time', 'exit_price', 'exit_reason', 'points', 'pnl',
+      'date', 'expiry_date', 'tv_expiry', 'tv_symbol', 'fyers_symbol', 'ce_symbol', 'pe_symbol', 'side',
+      'setup', 'sim_mode', 'bias_source', 'trigger_time', 'entry_time', 'entry_price', 'original_sl',
+      'sl_price', 'target_price', 'exit_time', 'exit_price', 'exit_reason', 'lot_size',
+      'gross_points', 'gross_pnl', 'costs_rs', 'net_points', 'net_pnl',
     ];
     const rows = result.trades.map((t) => {
       const tvExp = formatTradingViewExpiry(underlying, t.expiry_date, t.option_symbol);
       const tvSym = `${tvExp}${t.strike ?? ''}${t.option_type}`;
       return [
-        t.date, t.expiry_date, tvExp, tvSym, t.option_symbol, t.option_type, t.setup,
-        t.entry_time, t.entry_price, t.sl_price, t.target_price, t.exit_time, t.exit_price, t.exit_reason, t.points, t.pnl,
+        t.date, t.expiry_date, tvExp, tvSym, t.option_symbol, t.ce_symbol ?? '', t.pe_symbol ?? '', t.option_type,
+        t.setup, t.sim_mode ?? '', t.bias_source ?? '', t.trigger_time ?? t.entry_time, t.entry_time, t.entry_price,
+        t.original_sl ?? t.sl_price, t.sl_price, t.target_price, t.exit_time, t.exit_price, t.exit_reason,
+        t.lot_size, t.gross_points ?? t.points, t.gross_pnl ?? t.pnl, t.costs_rs ?? 0, t.net_points ?? t.points, t.net_pnl ?? t.pnl,
       ];
     });
     downloadCsv(`fib916_1m_trades_${underlying.replace(':', '_')}.csv`, headers, rows);
@@ -683,14 +703,67 @@ export const Fib916Backtester: React.FC = () => {
           </div>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-4 border-t border-gray-800/70 pt-2.5 text-xs">
-          <label className="flex cursor-pointer items-center gap-2 text-gray-300">
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Simulation Mode</label>
+            <select
+              value={simMode}
+              onChange={(e) => setSimMode(e.target.value as 'REALISTIC' | 'PINE_COMPATIBLE')}
+              className="rounded-lg border border-gray-700 bg-[#0B0F19] px-2.5 py-1.5 text-xs text-gray-100"
+            >
+              <option value="REALISTIC">Realistic Fills (Gap/Tick/Ambiguity)</option>
+              <option value="PINE_COMPATIBLE">Pine-Compatible (Trigger Fill)</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Brokerage/Order (₹)</label>
+            <input
+              type="number"
+              min={0}
+              step={5}
+              value={brokeragePerOrder}
+              onChange={(e) => setBrokeragePerOrder(Number(e.target.value) || 0)}
+              className="w-24 rounded-lg border border-gray-700 bg-[#0B0F19] px-2.5 py-1.5 text-xs text-gray-100"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Taxes (%)</label>
+            <input
+              type="number"
+              min={0}
+              step={0.05}
+              value={taxesPct}
+              onChange={(e) => setTaxesPct(Number(e.target.value) || 0)}
+              className="w-20 rounded-lg border border-gray-700 bg-[#0B0F19] px-2.5 py-1.5 text-xs text-gray-100"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Slippage (pts)</label>
+            <input
+              type="number"
+              min={0}
+              step={0.05}
+              value={slippagePts}
+              onChange={(e) => setSlippagePts(Number(e.target.value) || 0)}
+              className="w-20 rounded-lg border border-gray-700 bg-[#0B0F19] px-2.5 py-1.5 text-xs text-gray-100"
+            />
+          </div>
+          <label className="mt-4 flex cursor-pointer items-center gap-2 text-gray-300">
             <input
               type="checkbox"
               checked={skip0DteExpiry}
               onChange={(e) => setSkip0DteExpiry(e.target.checked)}
               className="accent-amber-400"
             />
-            <span>Skip 0-DTE Expiry Days (Avoid Expiry Decay / Wide Spreads)</span>
+            <span>Skip 0-DTE Expiry</span>
+          </label>
+          <label className="mt-4 flex cursor-pointer items-center gap-2 text-gray-300">
+            <input
+              type="checkbox"
+              checked={allowSimultaneousTouch}
+              onChange={(e) => setAllowSimultaneousTouch(e.target.checked)}
+              className="accent-cyan-400"
+            />
+            <span>Allow Simultaneous Touch</span>
           </label>
         </div>
       </div>
@@ -724,11 +797,13 @@ export const Fib916Backtester: React.FC = () => {
               <div className="text-[11px] text-gray-500">1m Option pts</div>
             </div>
             <div className="rounded-xl border border-gray-800 bg-[#111827] p-3.5">
-              <div className="text-[11px] text-gray-400">Net P&amp;L</div>
+              <div className="text-[11px] text-gray-400">Net P&amp;L (Gross / Costs)</div>
               <div className={`mt-1 text-xl font-bold ${result.summary.net_pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                 ₹{result.summary.net_pnl.toLocaleString('en-IN')}
               </div>
-              <div className="text-[11px] text-gray-500">Lot {lotSize}</div>
+              <div className="text-[11px] text-gray-500">
+                Gross ₹{(result.summary.gross_pnl ?? result.summary.net_pnl).toLocaleString('en-IN')} • Costs ₹{(result.summary.total_costs ?? 0).toLocaleString('en-IN')}
+              </div>
             </div>
             <div className="rounded-xl border border-gray-800 bg-[#111827] p-3.5">
               <div className="text-[11px] text-gray-400">Max Drawdown</div>
@@ -741,6 +816,42 @@ export const Fib916Backtester: React.FC = () => {
               <div className="text-[11px] text-gray-500">Cache {result.summary.cache_hits} / API {result.summary.api_calls}</div>
             </div>
           </div>
+
+          {/* Applied Settings, Skip Reasons & Quota Reconciliation */}
+          {(result.applied_settings || result.skip_summary || result.quota_reconciliation) && (
+            <div className="rounded-xl border border-gray-800 bg-[#111827] p-3.5 text-[11px] text-gray-300 space-y-2">
+              {result.applied_settings && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-cyan-300">Applied:</span>
+                  <span>Side: {String(result.applied_settings.side_mode)}</span>
+                  <span>• Sim: {String(result.applied_settings.sim_mode)}</span>
+                  <span>• Exit: {String(result.applied_settings.exit_mode)}</span>
+                  <span>• Lot: {String(result.applied_settings.lot_size)}</span>
+                  <span>• Costs: ₹{String(result.applied_settings.brokerage_per_order)}/ord + {String(result.applied_settings.taxes_pct)}%</span>
+                </div>
+              )}
+              {result.skip_summary && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-amber-300">Session Outcomes:</span>
+                  {Object.entries(result.skip_summary).map(([k, v]) => (
+                    <span key={k} className="rounded border border-gray-700 bg-[#0B0F19] px-2 py-0.5 font-mono">
+                      {k}: {v}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {result.quota_reconciliation && (
+                <div className="flex flex-wrap items-center gap-3 text-gray-400">
+                  <span className="font-semibold text-emerald-300">Quota Reconciliation:</span>
+                  <span>Contracts API: {result.quota_reconciliation.contracts_api_calls ?? 0}</span>
+                  <span>Candles API: {result.quota_reconciliation.candles_api_calls ?? 0}</span>
+                  <span>No-Data: {result.quota_reconciliation.no_data_calls ?? 0}</span>
+                  <span>Retries: {result.quota_reconciliation.retry_calls ?? 0}</span>
+                  <span>Total Calls: {result.quota_reconciliation.total_api_calls ?? 0}</span>
+                </div>
+              )}
+            </div>
+          )}
 
           {equitySvg && (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
@@ -790,7 +901,7 @@ export const Fib916Backtester: React.FC = () => {
                     const key = `${c.date ?? ''}|${c.symbol}`;
                     return (
                       <option key={key} value={key}>
-                        {c.date} • {c.strike} {c.option_type} ({c.candle_count} 1m bars, {c.trade_count} trade)
+                        {c.date} • {c.strike} {c.option_type} ({c.candle_count} 1m bars, Gross ₹{(c.gross_pnl ?? c.net_pnl ?? 0).toLocaleString('en-IN')}, Net ₹{(c.net_pnl ?? 0).toLocaleString('en-IN')})
                       </option>
                     );
                   })}
@@ -818,13 +929,13 @@ export const Fib916Backtester: React.FC = () => {
                     <th className="px-3 py-2">Date</th>
                     <th className="px-3 py-2">Expiry</th>
                     <th className="px-3 py-2">Strike</th>
-                    <th className="px-3 py-2">Setup</th>
-                    <th className="px-3 py-2">Entry</th>
-                    <th className="px-3 py-2">SL / TP</th>
+                    <th className="px-3 py-2">Setup / Source</th>
+                    <th className="px-3 py-2">Trigger / Entry</th>
+                    <th className="px-3 py-2">Orig SL / Trail SL / TP</th>
                     <th className="px-3 py-2">Exit</th>
                     <th className="px-3 py-2">Reason</th>
-                    <th className="px-3 py-2 text-right">Pts</th>
-                    <th className="px-3 py-2 text-right">P&amp;L ₹</th>
+                    <th className="px-3 py-2 text-right">Gross ₹</th>
+                    <th className="px-3 py-2 text-right">Net ₹</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-800/60">
@@ -853,13 +964,16 @@ export const Fib916Backtester: React.FC = () => {
                             </button>
                           </div>
                         </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-amber-300">{t.setup}</td>
-                        <td className="whitespace-nowrap px-3 py-2 font-mono text-gray-200">{t.entry_time} ({t.entry_price})</td>
-                        <td className="whitespace-nowrap px-3 py-2 font-mono text-gray-400">{t.sl_price} / {t.target_price}</td>
+                        <td className="whitespace-nowrap px-3 py-2 text-amber-300" title={`CE: ${t.ce_symbol ?? '-'} | PE: ${t.pe_symbol ?? '-'}`}>
+                          <div>{t.setup}</div>
+                          <div className="text-[10px] text-gray-500">{t.sim_mode ?? 'REALISTIC'} • {t.bias_source ?? '-'}</div>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-gray-200">{t.trigger_time ?? t.entry_time} ({t.entry_price})</td>
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-gray-400">{t.original_sl ?? t.sl_price} / {t.sl_price} / {t.target_price}</td>
                         <td className="whitespace-nowrap px-3 py-2 font-mono text-gray-200">{t.exit_time} ({t.exit_price})</td>
                         <td className="whitespace-nowrap px-3 py-2 font-semibold text-gray-200">{t.exit_reason}</td>
-                        <td className={`whitespace-nowrap px-3 py-2 text-right font-mono font-bold ${t.points >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          {t.points >= 0 ? '+' : ''}{t.points}
+                        <td className={`whitespace-nowrap px-3 py-2 text-right font-mono font-bold ${(t.gross_pnl ?? t.pnl) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          ₹{(t.gross_pnl ?? t.pnl).toLocaleString('en-IN')}
                         </td>
                         <td className={`whitespace-nowrap px-3 py-2 text-right font-mono font-bold ${t.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                           ₹{t.pnl.toLocaleString('en-IN')}
