@@ -1873,8 +1873,8 @@ def _simulate_fib_916_day(
         if ce_val["duplicates"] > 0 or pe_val["duplicates"] > 0:
             return [], None, _status("INCOMPLETE", "DUPLICATE_TIMESTAMPS")
     else:
-        if guided_fut_bars is None and spot_bias.upper() == "NEUTRAL":
-            return [], None, _status("SKIPPED_NEUTRAL", "NEUTRAL_BIAS")
+        if not guided_fut_bars:
+            return [], None, _status("INCOMPLETE", "MISSING_GUIDED_FUTURES", bias_source="UNAVAILABLE")
         if (not ce_val or not ce_val["bar_915"]) and (not pe_val or not pe_val["bar_915"]):
             return [], None, _status("INCOMPLETE", "MISSING_LEG_OR_0915")
 
@@ -1894,7 +1894,7 @@ def _simulate_fib_916_day(
                 else:
                     break
             return b_val
-        return spot_bias.upper()
+        return "NEUTRAL"
 
     all_ts = sorted(
         set(ce_val["by_ts"].keys() if ce_val else [])
@@ -2035,6 +2035,12 @@ def _simulate_fib_916_day(
             exit_ts = entry_ts
             exit_reason = "SL HIT"
             closed_cleanly = True
+        elif eb_hi >= tp_px:
+            # The buy trigger is below the target and this bar never touched SL.
+            exit_px = tp_px
+            exit_ts = entry_ts
+            exit_reason = "TP HIT"
+            closed_cleanly = True
 
     if not closed_cleanly:
         post_ts = [t for t in w_val["sorted_ts"] if t > entry_ts and w_map[t]["_hhmm"] <= 1500]
@@ -2055,16 +2061,17 @@ def _simulate_fib_916_day(
                     exit_reason = "BE HIT" if be_locked else "SL HIT"
                     closed_cleanly = True
                     break
-                if lo <= sl_px:
-                    exit_px = sl_px
-                    exit_ts = t
-                    exit_reason = "BE HIT" if be_locked else "SL HIT"
-                    closed_cleanly = True
-                    break
+                # Both opening gap checks precede intrabar extremes.
                 if op >= tp_px:
                     exit_px = _tick_round(op)
                     exit_ts = t
                     exit_reason = "TP HIT"
+                    closed_cleanly = True
+                    break
+                if lo <= sl_px:
+                    exit_px = sl_px
+                    exit_ts = t
+                    exit_reason = "BE HIT" if be_locked else "SL HIT"
                     closed_cleanly = True
                     break
                 if hi >= tp_px:
