@@ -1,21 +1,14 @@
 //@version=6
-indicator("Market Compass", shorttitle="Market Compass", overlay=true, max_labels_count=480, max_lines_count=350)
-// Regular NIFTY 50 spot candles. No orders, options prices or futures feed.
-// Plan = prior structure. Watch = closed spot confirmation. Execution is manual.
+indicator("PJ Brain | Session ATM",overlay=true,max_labels_count=480,max_lines_count=350)
 n=input.int(2,"Bars without a new extreme",minval=1,maxval=5)
-body=input.float(0.5,"Minimum body fraction",minval=0.1,maxval=1.0)
-width=input.float(0.25,"Touch tolerance in 5m ATR",minval=0.0,step=0.05)
-minimum=input.float(1.0,"Minimum space in 5m ATR",minval=0.0,step=0.25)
-allowFirst=input.bool(true,"Allow first closed candle at a level")
 swings=input.bool(true,"Mark confirmed 5m swing changes")
 diagonals=input.bool(false,"Project 5m trendlines from confirmation")
 move=input.float(1.25,"Minimum reversal in ATR",minval=0.25,step=0.25)
 breaks=input.bool(true,"Show 5m BOS and CHoCH")
 prior=input.bool(false,"Show previous day levels")
 is5=timeframe.isminutes and timeframe.multiplier==5
-showHistory=input.bool(true,"Show bias changes and timed setup labels")
-atPivot=input.bool(false,"Place swing labels back on original pivot (historical display)")
-if not is5
+atPivot=false
+if not is5 or not chart.is_standard
     runtime.error("Select standard 5-minute NIFTY 50 spot candles.")
 if syminfo.type=="futures" or syminfo.type=="option"
     runtime.error("Select the NIFTY 50 index.")
@@ -117,15 +110,13 @@ loaded=not na(a) and not na(b) and not na(c) and not na(r) and not na(s) and r>s
 // Hourly context is shown separately and does not veto the plan.
 int view=not loaded ? 0 : a+b>0 ? 1 : a+b<0 ? -1 : 0
 first=hour==9 and minute==15
-newSession=timeframe.change("D") or first
+newSession=(dayofmonth(time,"Asia/Kolkata")!=dayofmonth(time[1],"Asia/Kolkata") or month(time,"Asia/Kolkata")!=month(time[1],"Asia/Kolkata") or year(time,"Asia/Kolkata")!=year(time[1],"Asia/Kolkata")) or first
+
+showHints=input.bool(true,"LL / HH context in panel only")
 var int plan=0
-var int active=0
 var bool started=false
-var float guard=na
-var string status="Waiting for session"
 var string checked="-"
 var string context="-"
-var string initial="-"
 var string lastWatch="-"
 var string levels="-"
 var float topLine=na
@@ -138,42 +129,16 @@ var int microClosed=0
 var string latest="-"
 var string lastBreak="-"
 atr5=ta.atr(14)[1]
-pad=width*atr5
-// 15m role reversal requires a prior close beyond the level.
-aboveR=close[1]>r
-belowS=close[1]<s
-floorLevel=aboveR ? r : s
-ceilingLevel=belowS ? s : r
-buyTest=low<=floorLevel+pad and low>=floorLevel-pad and close>floorLevel
-sellTest=high>=ceilingLevel-pad and high<=ceilingLevel+pad and close<ceilingLevel
-// Use the nearest known obstacle on the intended side of the tested level.
-upTarget=aboveR ? (pdh>r ? pdh : na) : (pdh>s ? math.min(pdh,r) : r)
-downTarget=belowS ? (pdl<s ? pdl : na) : (pdl<r ? math.max(pdl,s) : s)
-var float goal=na
-var bool gapSkip=false
-var string room="-"
-var string setup="-"
-bool callWatch=false
-bool putWatch=false
-bool cancelled=false
+
 if barstate.isconfirmed
     if newSession
+        started:=first
         latest:="-"
         lastBreak:="-"
-        started:=first
-        goal:=na
-        gapSkip:=first and loaded and ((view==1 and open>=upTarget) or (view==-1 and open<=downTarget))
-        plan:=first and not gapSkip ? view : 0
-        active:=0
-        guard:=na
-        lastWatch:="None this session"
-        setup:="-"
-        initial:=word(a)+" / "+word(b)
+        lastWatch:="-"
     checked:=str.format_time(time_close,"dd MMM HH:mm","Asia/Kolkata")
     context:=word(a)+" / "+word(b)+" / "+word(c)
     levels:=str.tostring(s,format.mintick)+" / "+str.tostring(r,format.mintick)
-    if first
-        label.new(bar_index,high+1.5*nz(atr5,high-low),(gapSkip ? "NO TRADE" : "PLAN "+sideText(plan))+"\n"+str.format_time(time_close,"dd/MM HH:mm","Asia/Kolkata")+" IST",style=label.style_label_down,color=tone(plan),textcolor=color.white,size=size.small)
     liveBias:=view
     microClosed:=micro
     stamp=str.format_time(time_close,"HH:mm","Asia/Kolkata")
@@ -206,74 +171,16 @@ if barstate.isconfirmed
         lastBreak:=kind+(ev>0 ? " up " : " down ")+stamp
         if breaks and math.abs(ev)!=3
             label.new(bar_index,ev>0 ? low-atr5 : high+atr5,kind+(ev>0 ? " UP" : " DN"),style=ev>0 ? label.style_label_up : label.style_label_down,color=ev>0 ? color.teal : color.maroon,textcolor=color.white,size=size.tiny)
-    // Test only confirmed levels. The opening candle has no same-day predecessor.
-    strong=high>low and math.abs(close-open)>=body*(high-low)
-    upBreak=close>open and strong and (first ? allowFirst : close>high[1])
-    dnBreak=close<open and strong and (first ? allowFirst : close<low[1])
-    dist=view==1 ? upTarget-close : view==-1 ? close-downTarget : na
-    space=not na(dist) and dist>0 and dist>=minimum*atr5
-    finished=active==1 ? high>=goal : active==-1 ? low<=goal : false
-    conflict=not na(micro) and micro*view<0
-    invalid=conflict or (active==1 ? close<guard or view!=1 : active==-1 ? close>guard or view!=-1 : false)
-    if active!=0 and (invalid or finished)
-        active:=0
-        guard:=na
-        goal:=na
-        cancelled:=true
-    tested=view==1 ? buyTest : view==-1 ? sellTest : false
-    spent=view==1 ? high>=upTarget : view==-1 ? low<=downTarget : false
-    if started and not gapSkip and not cancelled and active==0 and loaded and not conflict and tested and space and not spent
-        if view==1 and upBreak
-            active:=1
-            guard:=math.min(floorLevel,low)
-            goal:=upTarget
-            callWatch:=true
-        else if view==-1 and dnBreak
-            active:=-1
-            guard:=math.max(ceilingLevel,high)
-            goal:=downTarget
-            putWatch:=true
-    if callWatch or putWatch
-        lastWatch:=sideText(active)+" "+str.format_time(time_close,"HH:mm","Asia/Kolkata")+" IST"
-        setup:=active==1 ? (aboveR ? "R to support" : "Support bounce") : (belowS ? "S to resistance" : "Resistance rejection")
-    leftPts=active==1 ? goal-close : active==-1 ? close-goal : dist
-    room:=gapSkip or na(leftPts) ? "-" : str.tostring(leftPts,format.mintick)
-    status:=not started ? "Load 09:15 bar" : gapSkip ? "NO TRADE - gap" : not loaded or na(atr5) ? "Load more history" : finished ? "WAIT - level reached" : cancelled ? "WAIT - invalidated" : active!=0 ? sideText(active)+" WATCH" : view==0 ? "WAIT - mixed" : conflict ? "WAIT - 5m opposed" : na(dist) ? "WAIT - no target" : not space or spent ? "WAIT - no room" : not tested ? "WAIT - level test" : "WAIT - candle"
-    // Display only. The opening plan already marks the first bar.
-    if showHistory and started
-        biasShift=not newSession and liveBias!=liveBias[1]
-        if biasShift or callWatch or putWatch or cancelled
-            biasText=biasShift ? "BIAS "+sideText(liveBias) : ""
-            eventText=callWatch ? "CALL SETUP" : putWatch ? "PUT SETUP" : cancelled ? (finished ? "LEVEL REACHED" : "INVALIDATED") : ""
-            separator=biasShift and eventText!="" ? "\n" : ""
-            suffix=gapSkip ? "\nNO TRADE" : ""
-            caption=biasText+separator+eventText+suffix+"\n"+stamp+" IST"
-            below=liveBias==1 or first
-            spacing=1.8*nz(atr5,high-low)
-            tint=biasShift or callWatch or putWatch ? tone(liveBias) : color.gray
-            label.new(bar_index,below ? low-spacing : high+spacing,caption,style=below ? label.style_label_up : label.style_label_down,color=tint,textcolor=color.white,size=size.small)
-plotshape(callWatch and not showHistory,title="CALL watch",style=shape.labelup,location=location.belowbar,color=color.teal,text="CALL",textcolor=color.white,size=size.small)
-plotshape(putWatch and not showHistory,title="PUT watch",style=shape.labeldown,location=location.abovebar,color=color.maroon,text="PUT",textcolor=color.white,size=size.small)
-plotshape(cancelled and not showHistory,title="Watch ended",style=shape.xcross,location=location.abovebar,color=color.gray,text="WAIT",size=size.tiny)
-plotshape(swings and barstate.isconfirmed and turn5==1,title="High confirmed here",style=shape.circle,location=location.abovebar,color=color.purple,size=size.tiny)
-plotshape(swings and barstate.isconfirmed and turn5==-1,title="Low confirmed here",style=shape.circle,location=location.belowbar,color=color.purple,size=size.tiny)
-plot(goal,"Next spot level",color.blue,2,plot.style_circles)
-barcolor(callWatch ? color.lime : putWatch ? color.red : na)
 plot(s,"15m support",color.teal,2,plot.style_stepline)
 plot(r,"15m resistance",color.red,2,plot.style_stepline)
 plot(prior ? pdh : na,"Previous high",color.new(color.orange,40),1,plot.style_stepline)
 plot(prior ? pdl : na,"Previous low",color.new(color.blue,40),1,plot.style_stepline)
 plot(diagonals ? topLine : na,"Falling 5m highs",color.orange,2,plot.style_linebr)
 plot(diagonals ? baseLine : na,"Rising 5m lows",color.green,2,plot.style_linebr)
-plot(active!=0 ? guard : na,"Spot invalidation, not an option stop",color.purple,2,plot.style_circles)
-
-// V11 overlay. All settings below affect only the added context.
-drawZones=input.bool(true,"V11 | Four persistent 15m zones")
+drawZones=input.bool(true,"Four persistent 15m zones")
 radius=input.float(0.20,"Zone half-width in 15m ATR",minval=0.05,step=0.05)
 drawFib=input.bool(true,"Show completed 15m leg retracement")
 drawBand=input.bool(true,"Show 30m trend bands")
-requireFib=input.bool(false,"V11 watch requires Fibonacci overlap")
-vMarks=input.bool(true,"Show V11 watch on qualifying V10 setup")
 vRange=input.bool(true,"Outline confirmed 5m consolidation")
 vLen=input.int(8,"Range bars",minval=4,maxval=30)
 vWidth=input.float(2.5,"Maximum range in 5m ATR",minval=1,step=0.25)
@@ -374,7 +281,6 @@ za0=plot(drawZones ? hi0 : na,"Zone 1 upper",color.new(edge0,55),1,plot.style_st
 zb0=plot(drawZones ? lo0 : na,"Zone 1 lower",color.new(edge0,55),1,plot.style_stepline)
 fill(za0,zb0,color=color.new(over0 ? color.yellow : edge0,84),fillgaps=false)
 test0=low<=hi0 and high>=lo0 and (role0==1 ? close>hi0 : close<lo0)
-ok0=test0 and role0==view and (not requireFib or (over0 and leg==view and low<=math.min(hi0,fHigh) and high>=math.max(lo0,fLow)))
 if barstate.isconfirmed and not na(z1)
     role1:=last15>z1+w1 ? 1 : last15<z1-w1 ? -1 : role1
 lo1=z1-w1
@@ -385,7 +291,6 @@ za1=plot(drawZones ? hi1 : na,"Zone 2 upper",color.new(edge1,55),1,plot.style_st
 zb1=plot(drawZones ? lo1 : na,"Zone 2 lower",color.new(edge1,55),1,plot.style_stepline)
 fill(za1,zb1,color=color.new(over1 ? color.yellow : edge1,84),fillgaps=false)
 test1=low<=hi1 and high>=lo1 and (role1==1 ? close>hi1 : close<lo1)
-ok1=test1 and role1==view and (not requireFib or (over1 and leg==view and low<=math.min(hi1,fHigh) and high>=math.max(lo1,fLow)))
 if barstate.isconfirmed and not na(z2)
     role2:=last15>z2+w2 ? 1 : last15<z2-w2 ? -1 : role2
 lo2=z2-w2
@@ -396,7 +301,6 @@ za2=plot(drawZones ? hi2 : na,"Zone 3 upper",color.new(edge2,55),1,plot.style_st
 zb2=plot(drawZones ? lo2 : na,"Zone 3 lower",color.new(edge2,55),1,plot.style_stepline)
 fill(za2,zb2,color=color.new(over2 ? color.yellow : edge2,84),fillgaps=false)
 test2=low<=hi2 and high>=lo2 and (role2==1 ? close>hi2 : close<lo2)
-ok2=test2 and role2==view and (not requireFib or (over2 and leg==view and low<=math.min(hi2,fHigh) and high>=math.max(lo2,fLow)))
 if barstate.isconfirmed and not na(z3)
     role3:=last15>z3+w3 ? 1 : last15<z3-w3 ? -1 : role3
 lo3=z3-w3
@@ -407,7 +311,6 @@ za3=plot(drawZones ? hi3 : na,"Zone 4 upper",color.new(edge3,55),1,plot.style_st
 zb3=plot(drawZones ? lo3 : na,"Zone 4 lower",color.new(edge3,55),1,plot.style_stepline)
 fill(za3,zb3,color=color.new(over3 ? color.yellow : edge3,84),fillgaps=false)
 test3=low<=hi3 and high>=lo3 and (role3==1 ? close>hi3 : close<lo3)
-ok3=test3 and role3==view and (not requireFib or (over3 and leg==view and low<=math.min(hi3,fHigh) and high>=math.max(lo3,fLow)))
 
 // A fixed box starts only once a whole compact window has closed.
 topWindow=ta.highest(high,vLen)
@@ -416,8 +319,6 @@ var float boxH=na
 var float boxL=na
 var int countBars=0
 var int rangeExit=0
-var string zoneInfo="-"
-var string recentV="-"
 var string rangeInfo="-"
 if barstate.isconfirmed
     countBars:=newSession ? 1 : countBars+1
@@ -425,7 +326,6 @@ if barstate.isconfirmed
     if newSession
         boxH:=na
         boxL:=na
-        recentV:="-"
         rangeInfo:="-"
     if not na(boxH) and (close>boxH or close<boxL)
         rangeExit:=close>boxH ? 1 : -1
@@ -437,47 +337,132 @@ if barstate.isconfirmed
         boxH:=topWindow
         boxL:=botWindow
         rangeInfo:="Inside"
-    zoneInfo:=view==0 ? "Mixed bias" : ok0 or ok1 or ok2 or ok3 ? "Zone held" : "No matching hold"
 vh=plot(vRange ? boxH : na,"Range ceiling",color.gray,1,plot.style_linebr)
 vl=plot(vRange ? boxL : na,"Range floor",color.gray,1,plot.style_linebr)
 fill(vh,vl,color=color.new(color.gray,90),fillgaps=false)
-// V11 is an extra check only. No change to V10 events or alerts.
-sameZone=ok0 or ok1 or ok2 or ok3
-onRay=view==1 ? low<=bed30+bandPad and low>=bed30-bandPad and close>bed30 : high>=cap30-bandPad and high<=cap30+bandPad and close<cap30
-patternOK=sameZone or (not requireFib and (onRay or rangeExit==view))
-vGood=barstate.isconfirmed and micro==view and c*view>=0 and na(boxH) and rangeExit*view>=0 and patternOK
-vCE=callWatch and vGood
-vPE=putWatch and vGood
-if barstate.isconfirmed and (callWatch or putWatch)
-    why=micro!=view ? "5m unconfirmed" : c*view<0 ? "1h opposed" : not na(boxH) ? "In range" : rangeExit*view<0 ? "Range opposed" : not patternOK ? (requireFib ? "No Fib hold" : "No retest/break") : sameZone ? "Zone" : onRay ? "Trendline" : "Range break"
-    recentV:=str.format_time(time_close,"HH:mm","Asia/Kolkata")+(vGood ? (vCE ? " CALL " : " PUT ") : " skip ")+why
-plotshape(vMarks and vCE,title="V11 CALL watch",style=shape.triangleup,location=location.belowbar,color=color.green,text="V11 CE",textcolor=color.green,size=size.small)
-plotshape(vMarks and vPE,title="V11 PUT watch",style=shape.triangledown,location=location.abovebar,color=color.red,text="V11 PE",textcolor=color.red,size=size.small)
-alertcondition(vCE,"V11 CALL watch","Closed spot CALL watch. Check futures manually.")
-alertcondition(vPE,"V11 PUT watch","Closed spot PUT watch. Check futures manually.")
-var table panel=table.new(position.top_right,2,17,border_width=1)
-row(int i,string k,string v,color bg) =>
+
+
+so=open
+sh=high
+sl=low
+sc=close
+pjPrev=close[1]
+synced=true
+// Shared logic. The ATM is fixed from the opening spot price.
+useWatch=input.bool(false,"Require first futures WATCH instead of spot PLAN")
+planFor(float o,float h,float l,float c0) =>
+    b0=h>l ? (c0-o)/(h-l) : 0.0
+    p0=h>l ? (2*c0-h-l)/(h-l) : 0.0
+    score=0.6*p0+0.4*b0
+    math.abs(b0)<0.10 and math.abs(p0)<0.60 ? 0 : score>=0.30 ? 1 : score<=-0.30 ? -1 : 0
+// FYERS dated symbols. Try the calendar month, then the next one after expiry.
+fcode(int offset) =>
+    mm=month(time,"Asia/Kolkata")+offset
+    yy=year(time,"Asia/Kolkata")+(mm>12 ? 1 : 0)
+    mon=mm>12 ? 1 : mm
+    "NSE:NIFTY"+str.tostring(yy%100,"00")+str.substring("JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC",3*(mon-1),3*mon)+"FUT"
+futureBar(string sym) =>
+    request.security(sym,"5",[high,low,close,volume,time],gaps=barmerge.gaps_on,lookahead=barmerge.lookahead_off,ignore_invalid_symbol=true)
+int pjMin=hour(time,"Asia/Kolkata")*60+minute(time,"Asia/Kolkata")
+pjFirst=pjMin==555
+pjReset=pjFirst or (dayofmonth(time,"Asia/Kolkata")!=dayofmonth(time[1],"Asia/Kolkata") or month(time,"Asia/Kolkata")!=month(time[1],"Asia/Kolkata") or year(time,"Asia/Kolkata")!=year(time[1],"Asia/Kolkata"))
+pjWindow=pjMin>=555 and pjMin<=585
+var int pj=0
+var int pjTime=na
+var int atm=na
+var int fixedPlan=0
+var bool intact=false
+var float fCash=0
+var float fQty=0
+var float strength=na
+var float lastDelta=na
+var string futureUsed="-"
+bool watchNow=false
+float fh=na
+float fl=na
+float fc=na
+float fv=na
+string picked="-"
+if useWatch and time>=last_bar_time-400*86400000
+    [h0,l0,c0,v0,t0]=futureBar(fcode(0))
+    [h1,l1,c1,v1,t1]=futureBar(fcode(1))
+    // No switch mid-session. Missing current month before the final week blocks.
+    roll=na(t0) and dayofmonth(time,"Asia/Kolkata")>=23 and t1==time
+    picked=t0==time ? fcode(0) : roll ? fcode(1) : "-"
+    fh:=roll ? h1 : h0
+    fl:=roll ? l1 : l0
+    fc:=roll ? c1 : c0
+    fv:=roll ? v1 : v0
+if barstate.isconfirmed
+    if pjReset
+        pj:=0
+        pjTime:=na
+        fixedPlan:=pjFirst and synced ? planFor(so,sh,sl,sc) : 0
+        atm:=pjFirst and synced ? int(math.round(so/50.0))*50 : na
+        intact:=pjFirst and synced and (not useWatch or not na(pjPrev))
+        fCash:=0
+        fQty:=0
+        strength:=na
+        lastDelta:=na
+        futureUsed:=useWatch ? picked : "Spot only"
+    if pjFirst and not useWatch and intact
+        pj:=fixedPlan
+        if pj!=0
+            pjTime:=time_close
+            watchNow:=true
+    if useWatch and pjWindow and pj==0
+        if not synced or picked=="-" or picked!=futureUsed or na(fc) or na(fv) or fv<=0 or (not pjFirst and pjMin-pjMin[1]!=5)
+            intact:=false
+        if intact
+            fCash+=(fh+fl+fc)/3*fv
+            fQty+=fv
+            delta=fc-fCash/fQty
+            fpress=fh>fl ? (2*fc-fh-fl)/(fh-fl) : 0.0
+            conf=math.abs(fpress)
+            bmag=sh>sl ? (sc-so)/(sh-sl) : 0.0
+            gRatio=sh>sl ? (so-pjPrev)/(sh-sl) : 0.0
+            if pjFirst
+                strength:=conf
+            aligned=gRatio*fpress>0 and conf>0.75 and math.abs(gRatio)>0.5
+            smallBody=math.abs(bmag)<0.10 and conf<0.80
+            extended=math.abs(bmag)>0.70 and conf<0.95 and not aligned
+            fade=gRatio*fpress<0 and math.abs(gRatio)>=0.20 and math.abs(gRatio)<0.75 and conf<0.50
+            openingOK=conf>=0.10 and not smallBody and not extended and not fade
+            follow=(delta*lastDelta<0 or (conf>0.50 and strength<0.10)) and bmag*delta>0
+            if delta!=0 and (pjFirst ? openingOK : follow)
+                pj:=delta>0 ? 1 : -1
+                pjTime:=time_close
+                watchNow:=true
+            lastDelta:=delta
+pjMode=useWatch ? "WATCH" : "PLAN"
+pjContract=pj==0 ? "WAIT" : str.tostring(atm)+(pj==1 ? " CE" : " PE")
+pjStatus=not intact ? (useWatch ? "Check FUT / 09:15" : "Check spot / 09:15") : pj!=0 ? pjContract : useWatch and pjMin<585 ? "Watching" : "WAIT"
+var string hint="-"
+if barstate.isconfirmed
+    if pjReset
+        hint:="-"
+    if turn5!=0
+        hint:=turn5==-1 and l5<prevL ? "LL recovery? Review" : turn5==1 and h5>prevH ? "HH pullback? Review" : "-"
+    if watchNow or pjFirst or (useWatch and pjMin==585 and pj==0)
+        caption=pjMode+" "+sideText(pj)+"\n"+(pj!=0 ? pjContract : pjStatus)+"\n"+str.format_time(time_close,"dd/MM HH:mm","Asia/Kolkata")+" IST"
+        label.new(bar_index,pj==1 ? low-2*nz(atr5,high-low) : high+2*nz(atr5,high-low),caption,style=pj==1 ? label.style_label_up : label.style_label_down,color=tone(pj),textcolor=color.white,size=size.small)
+plot(atm,"Opening ATM",display=display.data_window)
+plot(pj,"Decision +1 CE / -1 PE",display=display.data_window)
+alertcondition(watchNow and pj==1,"PJ CALL","PJ CALL. Check opening ATM CE.")
+alertcondition(watchNow and pj==-1,"PJ PUT","PJ PUT. Check opening ATM PE.")
+var table panel=table.new(position.top_right,2,10,border_width=1)
+row(int i,string k,string val,color bg) =>
     table.cell(panel,0,i,k,bgcolor=color.navy,text_color=color.white,text_size=size.small)
-    table.cell(panel,1,i,v,bgcolor=bg,text_color=color.white,text_size=size.small)
+    table.cell(panel,1,i,val,bgcolor=bg,text_color=color.white,text_size=size.small)
 if barstate.islast
-    opening=first and not barstate.isconfirmed
-    row(0,"Opening only",opening ? "WAIT" : gapSkip ? "NO TRADE" : sideText(plan),opening ? color.gray : tone(plan))
-    row(1,"Opening 15 / 30",opening ? word(a)+" / "+word(b) : initial,color.black)
-    row(2,"Spot now",opening ? "WAIT - opening" : status,opening ? color.gray : tone(active))
-    row(3,"15 / 30 / 60",opening ? "-" : context,color.black)
-    row(4,"15m S / R",opening ? "-" : levels,color.black)
-    row(5,"Last watch",opening ? "-" : lastWatch,color.black)
-    row(6,"Closed IST",opening ? "-" : checked,color.black)
-    row(7,"Futures VWAP","Manual",color.navy)
-    row(8,"Last setup",opening ? "-" : setup,color.black)
-    row(9,"Space (pts)",opening ? "-" : room,color.black)
-    row(10,"Current 15/30 bias",opening ? "-" : sideText(liveBias),opening ? color.gray : tone(liveBias))
-    row(11,"5m structure",opening ? "-" : word(microClosed),opening ? color.gray : tone(microClosed))
-    row(12,"Swing confirmed IST",opening ? "-" : latest,color.black)
-    row(13,"Last break IST",opening ? "-" : lastBreak,color.black)
-    row(14,"V11 zone",opening ? "-" : zoneInfo,color.navy)
-    row(15,"Range / last exit",opening ? "-" : rangeInfo,color.black)
-    row(16,"V11 last check",opening ? "-" : recentV,color.navy)
-alertcondition(callWatch,"CALL watch","Spot CALL watch. Check futures manually.")
-alertcondition(putWatch,"PUT watch","Spot PUT watch. Check futures manually.")
-alertcondition(cancelled,"WAIT","Spot watch ended.")
+    waitOpen=pjReset and not barstate.isconfirmed
+    row(0,pjMode,waitOpen ? "Wait 09:20" : sideText(pj),waitOpen ? color.gray : tone(pj))
+    row(1,"ATM option",waitOpen ? "-" : pjStatus,color.navy)
+    row(2,"Decision IST",waitOpen or na(pjTime) ? "-" : str.format_time(pjTime,"dd/MM HH:mm","Asia/Kolkata"),color.black)
+    row(3,"Opening ATM",waitOpen or na(atm) ? "-" : str.tostring(atm),color.black)
+    row(4,"Feed",waitOpen ? "-" : futureUsed,color.black)
+    row(5,"15 / 30 / 60",context,color.black)
+    row(6,"15m S / R",levels,color.black)
+    row(7,"5m structure",word(microClosed),color.black)
+    row(8,"Last break",lastBreak,color.black)
+    row(9,"Review only",showHints ? hint : "-",color.navy)

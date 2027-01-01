@@ -21,6 +21,7 @@ import {
   Radar,
 } from 'lucide-react';
 import { api } from '../api';
+import { attachPositionBoxOverlay } from '../utils/positionBoxOverlay';
 import type {
   ExpiredBacktestResponse,
   ExpiredQuota,
@@ -108,13 +109,13 @@ export const ExpiredOptionsBacktester: React.FC = () => {
   const [showRefEma, setShowRefEma] = useState<boolean>(false);
   const [chartWindow, setChartWindow] = useState<'FULL' | 'MORNING'>('FULL');
 
-  const [directionMode, setDirectionMode] = useState<'VWAP_MORNING_BO' | 'V11_MORNING'>('VWAP_MORNING_BO');
+  const [directionMode, setDirectionMode] = useState<'VWAP_MORNING_BO' | 'PJ_SPOT_PLAN' | 'PJ_FUT_WATCH' | 'V11_MORNING'>('VWAP_MORNING_BO');
   const [strikeOffset, setStrikeOffset] = useState<number>(0);
 
   // Pine Script V4 Parameters (validated winning C1 preset defaults)
   const [spotBiasMode, setSpotBiasMode] = useState<'OFF (Option Chart Only)' | 'Morning Free + V11 HTF' | 'Strict V11 Spot Bias'>('Morning Free + V11 HTF');
   const [startHour, setStartHour] = useState<number>(9);
-  const [startMin, setStartMin] = useState<number>(19);
+  const [startMin, setStartMin] = useState<number>(20);
   const [endHour, setEndHour] = useState<number>(11);
   const [endMin, setEndMin] = useState<number>(30);
   const [maxTradesPerDay, setMaxTradesPerDay] = useState<number>(2);
@@ -270,6 +271,7 @@ export const ExpiredOptionsBacktester: React.FC = () => {
           max_sl_pts: maxSlPts,
           be_trigger_r: beTriggerOption === 'T0.85' ? 0 : Number(beTriggerOption),
           be_target_frac: beTriggerOption === 'T0.85' ? 0.85 : 0,
+          fill_on_next_open: true,
           lot_size: lotSize,
         },
       });
@@ -418,6 +420,22 @@ export const ExpiredOptionsBacktester: React.FC = () => {
     createSeriesMarkers(candleSeries, markers);
     chart.timeScale().fitContent();
 
+    const detachBoxes = attachPositionBoxOverlay(
+      chart,
+      candleSeries,
+      chartContainerRef.current,
+      (activeContractResult?.trades ?? []).map((t) => ({
+        entryTs: t.entry_ts,
+        exitTs: t.exit_ts,
+        entryPrice: t.entry_price,
+        slPrice: t.sl_price,
+        targetPrice: t.target_price,
+        points: t.points,
+        pnl: t.pnl,
+        exitReason: t.exit_reason,
+      }))
+    );
+
     const handleResize = () => {
       if (chartContainerRef.current) {
         chart.applyOptions({ width: chartContainerRef.current.clientWidth });
@@ -426,9 +444,10 @@ export const ExpiredOptionsBacktester: React.FC = () => {
     window.addEventListener('resize', handleResize);
     return () => {
       window.removeEventListener('resize', handleResize);
+      detachBoxes();
       chart.remove();
     };
-  }, [visibleCandles, showRefEma]);
+  }, [visibleCandles, showRefEma, activeContractResult]);
 
   const handleDownloadCandlesCsv = () => {
     if (!activeContractResult) return;
@@ -751,10 +770,12 @@ export const ExpiredOptionsBacktester: React.FC = () => {
             <label className="mb-1 block text-[11px] text-gray-400">Direction Mode</label>
             <select
               value={directionMode}
-              onChange={(e) => setDirectionMode(e.target.value as 'VWAP_MORNING_BO' | 'V11_MORNING')}
+              onChange={(e) => setDirectionMode(e.target.value as 'VWAP_MORNING_BO' | 'PJ_SPOT_PLAN' | 'PJ_FUT_WATCH' | 'V11_MORNING')}
               className="rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-xs text-amber-300 font-semibold"
             >
               <option value="VWAP_MORNING_BO">Morning Spot VWAP BO (09:15–09:50)</option>
+              <option value="PJ_SPOT_PLAN">PJ Spot 09:15 PLAN (New V5 Default)</option>
+              <option value="PJ_FUT_WATCH">PJ Futures 09:15–09:45 WATCH</option>
               <option value="V11_MORNING">Spot V11 Bias (09:15–12:00)</option>
             </select>
           </div>

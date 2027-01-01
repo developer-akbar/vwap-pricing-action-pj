@@ -1,25 +1,8 @@
 //@version=6
-indicator("AKAL VWAP Strike", shorttitle="AKAL VWAP Strike", overlay=true, max_labels_count=400, max_lines_count=200, max_boxes_count=200)
-
-// ============================================================================
-// V4 Upgrades over V3 (for NIFTY CE / PE Option Strike 5m charts):
-// 1. PURE VWAP ONLY: Removed EMA Bounce completely (eliminates late choppy entries).
-// 2. Triggers ONLY on VWAP Cut (open <= VWAP & close > VWAP) or optional
-//    direct VWAP Touch/Bounce (low near VWAP & close > VWAP).
-// 3. Starts at 09:20 IST (2nd candle) + Morning Free (09:20-10:15) + V11 HTF Bias.
-// 4. EMA kept purely visual (and optional slope filter OFF by default).
-// 5. +1.0R Breakeven Lock & Immediate Re-Entry after SL (up to Max Trades/Day).
-// ============================================================================
-
-// --- Inputs ---
-spotSymbol       = input.symbol("NSE:NIFTY", "NIFTY 50 Spot Symbol (for V11 Bias)")
-chartSideInput   = input.string("Auto (from Ticker)", "Option Chart Type", options=["Auto (from Ticker)", "CE (Call)", "PE (Put)"])
-spotBiasMode     = input.string("Morning Free + V11 HTF", "Spot V11 Bias Mode", options=["Morning Free + V11 HTF", "Strict V11 Spot Bias", "OFF (Option Chart Only)"])
-v11Bars          = input.int(2, "V11 Swing Bars", minval=1, maxval=5)
-v11AtrMult       = input.float(1.25, "V11 Min Reversal in ATR", minval=0.25, step=0.25)
-
+indicator("AKAL | Same-side strikes",overlay=true,max_labels_count=450,max_boxes_count=400,max_lines_count=200)
+allowFirst=input.bool(true,"Allow setup at the PJ decision close")
 startHour        = input.int(9, "Start Hour (IST)", minval=9, maxval=14)
-startMin         = input.int(19, "Start Minute (IST — 19 = 09:19 IST)", minval=15, maxval=55, step=1)
+startMin         = input.int(20, "First setup close minute IST", minval=15, maxval=55, step=1)
 endHour          = input.int(11, "Last Entry Hour (IST)", minval=9, maxval=15)
 endMin           = input.int(30, "Last Entry Minute (IST)", minval=0, maxval=55, step=5)
 maxTradesPerDay  = input.int(2, "Max Trades Per Day (Allows Re-Entry After SL)", minval=1, maxval=10)
@@ -46,217 +29,324 @@ slBuffer         = input.float(1.0, "SL Buffer Below Candle/VWAP (Pts)", minval=
 showVwap         = input.bool(true, "Show Option Intraday VWAP")
 showOptEma       = input.bool(false, "Show Reference EMA Line")
 showBoxes        = input.bool(true, "Draw Long Position Boxes (TP/SL)")
-showPanel        = input.bool(true, "Show V11 Alignment Status Panel")
+showPanel        = input.bool(true, "Show replay panel")
 
-// --- Detect Option Chart Side (CE vs PE) ---
-tickerUpper = str.upper(syminfo.ticker)
-autoCE      = str.contains(tickerUpper, "CE")
-autoPE      = str.contains(tickerUpper, "PE")
-isCEChart   = chartSideInput == "CE (Call)" or (chartSideInput == "Auto (from Ticker)" and autoCE and not autoPE)
-isPEChart   = chartSideInput == "PE (Put)"  or (chartSideInput == "Auto (from Ticker)" and autoPE and not autoCE)
-sideLabel   = isCEChart ? "CE (Call)" : isPEChart ? "PE (Put)" : "UNKNOWN"
+if not timeframe.isminutes or timeframe.multiplier!=5 or not chart.is_standard
+    runtime.error("Use standard 5-minute candles.")
+if minSlPts>maxSlPts or startHour*60+startMin>endHour*60+endMin
+    runtime.error("Check risk limits and entry window.")
+string tz="Asia/Kolkata"
+fmt(float x) =>
+    str.tostring(x,format.mintick)
+clock(int t) =>
+    str.format_time(t,"HH:mm",tz)
+int mins=hour(time,tz)*60+minute(time,tz)
+int cm=hour(time_close,tz)*60+minute(time_close,tz)
+first=mins==555
+reset=first or (dayofmonth(time,"Asia/Kolkata")!=dayofmonth(time[1],"Asia/Kolkata") or month(time,"Asia/Kolkata")!=month(time[1],"Asia/Kolkata") or year(time,"Asia/Kolkata")!=year(time[1],"Asia/Kolkata"))
+regular=mins>=555 and mins<930
 
-// --- V11 Swing Structure Function (Runs on Spot via request.security) ---
-v11Structure() =>
-    stepSize = ta.atr(14)[1] * v11AtrMult
-    var int seek = 0
-    var float extreme = na
-    var int pos = na
-    var float delta = na
-    var float counter = na
-    var int counterBar = na
-    var float counterSize = na
-    var float h = na
-    var float l = na
-    var float oldH = na
-    var float oldL = na
-    var bool armedH = false
-    var bool armedL = false
-    var int bias = 0
-    if not na(stepSize) and stepSize > 0
-        if seek == 0
-            seek := close >= open ? 1 : -1
-        if na(extreme) or (seek == 1 ? high > extreme : low < extreme)
-            pos := bar_index
-            extreme := seek == 1 ? high : low
-            delta := stepSize
-            counter := na
-        else if na(counter) or (seek == 1 ? low < counter : high > counter)
-            counter := seek == 1 ? low : high
-            counterBar := bar_index
-            counterSize := stepSize
-        if bar_index - pos >= v11Bars and (extreme - close) * seek >= delta
-            if seek == 1
-                oldH := h
-                h := extreme
-                armedH := true
-            else
-                oldL := l
-                l := extreme
-                armedL := true
-            seek := -seek
-            extreme := counter
-            pos := counterBar
-            delta := counterSize
-            counter := na
-        if bias == 0 and not na(oldH) and not na(oldL)
-            bias := h > oldH and l > oldL ? 1 : h < oldH and l < oldL ? -1 : 0
-        if armedH and close > h
-            bias := 1
-            armedH := false
-        else if armedL and close < l
-            bias := -1
-            armedL := false
-    na(h) or na(l) ? int(na) : bias
+// Prefer the FYERS code seen on NIFTY50-INDEX. Do not depend on broker type flags.
+[oA,hA,lA,cA,prevA,tA]=request.security("NSE:NIFTY50-INDEX","5",[open,high,low,close,close[1],time],gaps=barmerge.gaps_on,lookahead=barmerge.lookahead_off,ignore_invalid_symbol=true)
+[oB,hB,lB,cB,prevB,tB]=request.security("NSE:NIFTY","5",[open,high,low,close,close[1],time],gaps=barmerge.gaps_on,lookahead=barmerge.lookahead_off,ignore_invalid_symbol=true)
+var bool useA=false
+if first
+    useA:=tA==time and not na(oA)
+so=useA ? oA : oB
+sh=useA ? hA : hB
+sl=useA ? lA : lB
+sc=useA ? cA : cB
+pjPrev=useA ? prevA : prevB
+synced=(useA ? tA : tB)==time and not na(so) and not na(sc)
+// Shared logic. The ATM is fixed from the opening spot price.
+useWatch=input.bool(false,"Require first futures WATCH instead of spot PLAN")
+planFor(float o,float h,float l,float c0) =>
+    b0=h>l ? (c0-o)/(h-l) : 0.0
+    p0=h>l ? (2*c0-h-l)/(h-l) : 0.0
+    score=0.6*p0+0.4*b0
+    math.abs(b0)<0.10 and math.abs(p0)<0.60 ? 0 : score>=0.30 ? 1 : score<=-0.30 ? -1 : 0
+// FYERS dated symbols. Try the calendar month, then the next one after expiry.
+fcode(int offset) =>
+    mm=month(time,"Asia/Kolkata")+offset
+    yy=year(time,"Asia/Kolkata")+(mm>12 ? 1 : 0)
+    mon=mm>12 ? 1 : mm
+    "NSE:NIFTY"+str.tostring(yy%100,"00")+str.substring("JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC",3*(mon-1),3*mon)+"FUT"
+futureBar(string sym) =>
+    request.security(sym,"5",[high,low,close,volume,time],gaps=barmerge.gaps_on,lookahead=barmerge.lookahead_off,ignore_invalid_symbol=true)
+int pjMin=hour(time,"Asia/Kolkata")*60+minute(time,"Asia/Kolkata")
+pjFirst=pjMin==555
+pjReset=pjFirst or (dayofmonth(time,"Asia/Kolkata")!=dayofmonth(time[1],"Asia/Kolkata") or month(time,"Asia/Kolkata")!=month(time[1],"Asia/Kolkata") or year(time,"Asia/Kolkata")!=year(time[1],"Asia/Kolkata"))
+pjWindow=pjMin>=555 and pjMin<=585
+var int pj=0
+var int pjTime=na
+var int atm=na
+var int fixedPlan=0
+var bool intact=false
+var float fCash=0
+var float fQty=0
+var float strength=na
+var float lastDelta=na
+var string futureUsed="-"
+bool watchNow=false
+float fh=na
+float fl=na
+float fc=na
+float fv=na
+string picked="-"
+if useWatch and time>=last_bar_time-400*86400000
+    [h0,l0,c0,v0,t0]=futureBar(fcode(0))
+    [h1,l1,c1,v1,t1]=futureBar(fcode(1))
+    // No switch mid-session. Missing current month before the final week blocks.
+    roll=na(t0) and dayofmonth(time,"Asia/Kolkata")>=23 and t1==time
+    picked=t0==time ? fcode(0) : roll ? fcode(1) : "-"
+    fh:=roll ? h1 : h0
+    fl:=roll ? l1 : l0
+    fc:=roll ? c1 : c0
+    fv:=roll ? v1 : v0
+if barstate.isconfirmed
+    if pjReset
+        pj:=0
+        pjTime:=na
+        fixedPlan:=pjFirst and synced ? planFor(so,sh,sl,sc) : 0
+        atm:=pjFirst and synced ? int(math.round(so/50.0))*50 : na
+        intact:=pjFirst and synced and (not useWatch or not na(pjPrev))
+        fCash:=0
+        fQty:=0
+        strength:=na
+        lastDelta:=na
+        futureUsed:=useWatch ? picked : "Spot only"
+    if pjFirst and not useWatch and intact
+        pj:=fixedPlan
+        if pj!=0
+            pjTime:=time_close
+            watchNow:=true
+    if useWatch and pjWindow and pj==0
+        if not synced or picked=="-" or picked!=futureUsed or na(fc) or na(fv) or fv<=0 or (not pjFirst and pjMin-pjMin[1]!=5)
+            intact:=false
+        if intact
+            fCash+=(fh+fl+fc)/3*fv
+            fQty+=fv
+            delta=fc-fCash/fQty
+            fpress=fh>fl ? (2*fc-fh-fl)/(fh-fl) : 0.0
+            conf=math.abs(fpress)
+            bmag=sh>sl ? (sc-so)/(sh-sl) : 0.0
+            gRatio=sh>sl ? (so-pjPrev)/(sh-sl) : 0.0
+            if pjFirst
+                strength:=conf
+            aligned=gRatio*fpress>0 and conf>0.75 and math.abs(gRatio)>0.5
+            smallBody=math.abs(bmag)<0.10 and conf<0.80
+            extended=math.abs(bmag)>0.70 and conf<0.95 and not aligned
+            fade=gRatio*fpress<0 and math.abs(gRatio)>=0.20 and math.abs(gRatio)<0.75 and conf<0.50
+            openingOK=conf>=0.10 and not smallBody and not extended and not fade
+            follow=(delta*lastDelta<0 or (conf>0.50 and strength<0.10)) and bmag*delta>0
+            if delta!=0 and (pjFirst ? openingOK : follow)
+                pj:=delta>0 ? 1 : -1
+                pjTime:=time_close
+                watchNow:=true
+            lastDelta:=delta
+pjMode=useWatch ? "WATCH" : "PLAN"
+pjContract=pj==0 ? "WAIT" : str.tostring(atm)+(pj==1 ? " CE" : " PE")
+pjStatus=not intact ? (useWatch ? "Check FUT / 09:15" : "Check spot / 09:15") : pj!=0 ? pjContract : useWatch and pjMin<585 ? "Watching" : "WAIT"
 
-// Fetch closed 5m, 15m, and 30m Spot Bias (zero lookahead)
-spot5  = request.security(spotSymbol, "5",  v11Structure()[1], lookahead=barmerge.lookahead_on)
-spot15 = request.security(spotSymbol, "15", v11Structure()[1], lookahead=barmerge.lookahead_on)
-spot30 = request.security(spotSymbol, "30", v11Structure()[1], lookahead=barmerge.lookahead_on)
-
-spotLoaded = not na(spot15) and not na(spot30)
-htfBias    = not spotLoaded ? 0 : (spot15 + spot30 > 0 ? 1 : spot15 + spot30 < 0 ? -1 : 0)
-earlyBias  = not na(spot15) and not na(spot5) and spot15 == spot5 and spot15 != 0 ? spot15 : 0
-spotBias   = htfBias != 0 ? htfBias : earlyBias
-
-biasText(int d) =>
-    d == 1 ? "CALL" : d == -1 ? "PUT" : "WAIT"
-
-wordText(int d) =>
-    na(d) ? "?" : d == 1 ? "Up" : d == -1 ? "Down" : "Flat"
-
-// --- Option Chart Indicators (Pure Intraday VWAP, ATR 14, RSI 14, Visual EMA) ---
-rng     = math.max(high - low, syminfo.mintick)
-body    = math.abs(close - open)
-isGreen = close > open
-
-newDay = timeframe.change("D")
-effVol = volume > 0 ? volume : rng
-tpv    = hlc3 * effVol
-var float cumTpv = 0.0
-var float cumVol = 0.0
-if newDay
-    cumTpv := tpv
-    cumVol := effVol
-else
-    cumTpv += tpv
-    cumVol += effVol
-optVwap = cumVol > 0 ? cumTpv / cumVol : hlc3
-optEma  = ta.ema(close, optEmaLen)
-optAtr  = ta.atr(14)
-optRsi  = ta.rsi(close, 14)
-
-plot(showVwap ? optVwap : na, "Option VWAP", color=color.new(color.yellow, 0), linewidth=2)
-plot(showOptEma ? optEma : na, "Reference EMA", color=color.new(color.aqua, 20), linewidth=1)
-
-// --- Session Time Window & Bias Gate (IST) ---
-istHour   = hour(time, "Asia/Kolkata")
-istMin    = minute(time, "Asia/Kolkata")
-istMins   = istHour * 60 + istMin
-startMins = startHour * 60 + startMin
-endMins   = endHour * 60 + endMin
-inWindow  = istMins >= startMins and istMins <= endMins
-isMorning = istMins < (10 * 60 + 15)
-
-microConflict  = not na(spot5) and spotBias != 0 and spot5 * spotBias < 0
-strictAligned  = not microConflict and ((isCEChart and spotBias == 1) or (isPEChart and spotBias == -1))
-// In Morning Free mode (09:15-10:15 IST), do NOT let lagging prior-day spot5 block clean morning VWAP cuts
-isAligned      = spotBiasMode == "OFF (Option Chart Only)" ? true : spotBiasMode == "Strict V11 Spot Bias" ? strictAligned : (isMorning ? true : strictAligned)
-
-// --- Daily Trade Counter & Position State ---
-var int   tradesToday  = 0
-var bool  wonToday     = false
-var int   posSide      = 0
-var float posEntry     = na
-var float posSL        = na
-var float posTarget    = na
-var float posRisk      = na
-var bool  beLocked     = false
-var box   posProfitBox = na
-var box   posLossBox   = na
-var line  posEntryLine = na
-
-if newDay
-    tradesToday := 0
-    wonToday    := false
-
-bool buyTriggered = false
-
-// Update open Option Long position
-if barstate.isconfirmed and posSide == 1
-    if showBoxes and not na(posProfitBox)
-        box.set_right(posProfitBox, bar_index)
-        box.set_right(posLossBox, bar_index)
-        line.set_x2(posEntryLine, bar_index)
-    if low <= posSL
-        label.new(bar_index, posSL, beLocked ? "BE HIT" : "SL HIT", style=label.style_label_up, color=beLocked ? color.gray : color.red, textcolor=color.white, size=size.tiny)
-        if posSL > posEntry
-            wonToday := true
-        posSide := 0
-        beLocked := false
-    else if high >= posTarget
-        label.new(bar_index, posTarget, "TP HIT", style=label.style_label_down, color=color.green, textcolor=color.white, size=size.tiny)
-        if posTarget > posEntry
-            wonToday := true
-        posSide := 0
-        beLocked := false
-    else if useBreakeven and not beLocked and high >= posEntry + posRisk
-        beLocked := true
-        posSL := posEntry + 1.0
-        if showBoxes and not na(posLossBox)
-            box.set_bottom(posLossBox, posSL)
-
-// Evaluate PURE VWAP Breakout (VWAP Cut OR Wick-Rejection VWAP Cut OR Optional Direct VWAP Bounce)
-vwapCutUp     = open <= optVwap and close > optVwap
-vwapWickCutUp = allowWickVwapCut and low < optVwap and close > optVwap
-vwapBounceUp  = allowVwapBounce and close > optVwap and low <= optVwap * (1.0 + vwapBounceTolPct / 100.0)
-emaSlopeOk    = not requireRisingEma or (optEma > optEma[1])
-// Strong bull bar: either solid body >= vwapBodyPct, OR Hammer-style rejection closing in top 35% of range
-strongClose   = (high - close) <= closeTopPct * rng
-strongBullBar = isGreen and ((body >= vwapBodyPct * rng) or (strongClose and body >= 0.20 * rng))
-notExtended   = na(optAtr) or optAtr <= 0 or (close - optVwap) <= maxExtendAtr * optAtr
-rsiOk         = not useRsiFilter or (optRsi <= rsiMaxBuy)
-
-if barstate.isconfirmed and posSide == 0 and tradesToday < maxTradesPerDay and (not stopAfterFirstWin or not wonToday) and inWindow and isAligned and emaSlopeOk and (vwapCutUp or vwapWickCutUp or vwapBounceUp) and strongBullBar and notExtended and rsiOk
-    buyTriggered := true
-    tradesToday  += 1
-    rawSL = math.min(low, optVwap) - slBuffer
-    rawRisk = close - rawSL
-    cappedRisk = math.min(math.max(rawRisk, minSlPts), maxSlPts)
-    posSide   := 1
-    posEntry  := close
-    posRisk   := cappedRisk
-    posSL     := math.max(1.0, close - cappedRisk)
-    posTarget := close + rrRatio * (posEntry - posSL)
-    beLocked  := false
-
-    if showBoxes
-        posProfitBox := box.new(bar_index, posTarget, bar_index + 1, posEntry, border_color=color.new(color.green, 35), bgcolor=color.new(color.green, 82))
-        posLossBox   := box.new(bar_index, posEntry, bar_index + 1, posSL, border_color=color.new(color.red, 35), bgcolor=color.new(color.red, 82))
-        posEntryLine := line.new(bar_index, posEntry, bar_index + 1, posEntry, color=color.yellow, width=1, style=line.style_dashed)
-
-    sideTag   = isCEChart ? "BUY CE" : isPEChart ? "BUY PE" : "BUY OPT"
-    setupType = vwapCutUp ? "VWAP Cut" : vwapWickCutUp ? "VWAP Wick Cut" : "VWAP Bounce"
-    label.new(bar_index, posSL - rng * 0.2, sideTag + " (" + setupType + ")\nEntry: " + str.tostring(posEntry, format.mintick) + "\nSL: " + str.tostring(posSL, format.mintick) + " | TP: " + str.tostring(posTarget, format.mintick), style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
-
-plotshape(buyTriggered, title="AKAL VWAP Strike BUY", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.small)
-alertcondition(buyTriggered, title="AKAL VWAP Strike BUY", message="AKAL VWAP Strike: Pure Option VWAP Breakout BUY triggered!")
-
-// --- Status Panel (Top Right) ---
-var table panel = table.new(position.top_right, 2, 6, border_width=1)
+// Read symbol and description. Only a five-digit NIFTY strike is accepted.
+parseCode(string raw) =>
+    txt=str.replace_all(str.replace_all(str.upper(raw)," ",""),"-","")
+    int n=str.length(txt)
+    bool suffix=str.endswith(txt,"CE") or str.endswith(txt,"PE")
+    bool prefix=n>=6 and (str.substring(txt,n-6,n-5)=="C" or str.substring(txt,n-6,n-5)=="P")
+    int sign=suffix ? (str.endswith(txt,"CE") ? 1 : -1) : prefix ? (str.substring(txt,n-6,n-5)=="C" ? 1 : -1) : 0
+    int finish=suffix ? n-2 : n
+    int val=sign!=0 and finish>=5 ? int(str.tonumber(str.substring(txt,finish-5,finish))) : 0
+    bool valid=str.startswith(txt,"NIFTY") and not str.startswith(txt,"NIFTYNXT") and not str.startswith(txt,"NIFTYBANK") and not str.startswith(txt,"NIFTYFIN") and val>=10000 and val<=99999
+    [valid ? sign : 0,valid ? val : 0]
+[ts,tk]=parseCode(syminfo.ticker)
+[ds,dk]=parseCode(syminfo.description)
+side=ts!=0 ? ts : ds
+strike=ts!=0 ? tk : dk
+optOK=side!=0
+sideOK=ts==0 or ds==0 or (ts==ds and tk==dk)
+strikeOK=strike>0
+sideName(int x) =>
+    x==1 ? "CE" : x==-1 ? "PE" : "WAIT"
+var float oCash=0
+var float oQty=0
+var int count=0
+var bool won=false
+var float dayPts=0
+var bool halted=false
+var string lastEvent="-"
+var string fillInfo="-"
+var string lastLevels="-"
+var float entry=na
+var float stop=na
+var float target=na
+var float risk=na
+var bool locked=false
+var box rewardBox=na
+var box riskBox=na
+var line entryLine=na
+if barstate.isconfirmed
+    if reset
+        oCash:=0
+        oQty:=0
+        count:=0
+        won:=false
+        dayPts:=0
+        halted:=false
+        lastEvent:="-"
+        fillInfo:="-"
+        lastLevels:="-"
+        entry:=na
+        locked:=false
+    if regular
+        if not reset and pjMin-pjMin[1]!=5
+            intact:=false
+            halted:=true
+        if not synced and pj==0
+            intact:=false
+        if na(volume)
+            halted:=true
+        if volume>0
+            oCash+=hlc3*volume
+            oQty+=volume
+optVwap=oQty>0 ? oCash/oQty : na
+optAtr=ta.atr(14)
+optRsi=ta.rsi(close,14)
+optEma=ta.ema(close,optEmaLen)
+rng=math.max(high-low,syminfo.mintick)
+body=close-open
+strong=body>0 and (body>=vwapBodyPct*rng or (high-close<=closeTopPct*rng and body>=0.20*rng))
+cut=open<=optVwap and close>optVwap
+wick=allowWickVwapCut and low<optVwap and close>optVwap
+bounce=allowVwapBounce and low>=optVwap and low<=optVwap*(1+vwapBounceTolPct/100) and close>optVwap
+emaOK=not requireRisingEma or optEma>optEma[1]
+rsiOK=not useRsiFilter or optRsi<=rsiMaxBuy
+ready=not na(optAtr) and optAtr>0 and (not useRsiFilter or not na(optRsi))
+nearby=close-optVwap<=maxExtendAtr*optAtr
+inWindow=regular and cm>=startHour*60+startMin and cm<=endHour*60+endMin and cm<915
+timing=pj!=0 and (allowFirst or time_close>pjTime)
+eligible=intact and synced and not halted and optOK and sideOK and strikeOK and timing and pj==side and inWindow and volume>0
+pattern=(cut or wick or bounce) and strong and emaOK and rsiOK and ready and nearby
+rawRisk=close-(math.min(low,optVwap)-slBuffer)
+dist=math.round_to_mintick(math.min(maxSlPts,math.max(minSlPts,rawRisk)))
+bool signal=false
+bool filled=false
+bool exited=false
+bool moved=false
+float exitPrice=na
+string exitTag=""
+// Indicator ledger. Calculate on closed bars. Pending signals use the next bar's open.
+var int total=0
+var int wins=0
+var float points=0.0
+due=not reset and signal[1]
+nextSlot=mins-mins[1]==5
+fillRisk=dist[1]
+canFill=nextSlot and volume>0 and not halted and not na(fillRisk) and open>fillRisk
+if barstate.isconfirmed and regular
+    if due
+        if canFill
+            entry:=open
+            risk:=fillRisk
+            stop:=math.round_to_mintick(entry-risk)
+            target:=math.round_to_mintick(entry+rrRatio*risk)
+            locked:=false
+            lastLevels:=fmt(entry)+" / "+fmt(stop)+" / "+fmt(target)
+            fillInfo:="Filled "+clock(time)
+            count+=1
+            filled:=true
+            lastEvent:="BUY "+sideName(side)+" "+clock(time)
+            label.new(bar_index,low-math.min(rng*0.18,4.0),lastEvent+"\nEntry "+fmt(entry)+"\nSL "+fmt(stop)+"  TP "+fmt(target),style=label.style_label_up,color=color.teal,textcolor=color.white,size=size.small)
+            if showBoxes
+                rewardBox:=box.new(bar_index,target,bar_index+1,entry,border_color=color.teal,bgcolor=color.new(color.teal,75))
+                riskBox:=box.new(bar_index,entry,bar_index+1,stop,border_color=color.red,bgcolor=color.new(color.red,78))
+                entryLine:=line.new(bar_index,entry,bar_index+1,entry,color=color.gray,style=line.style_dashed)
+        else
+            fillInfo:=not nextSlot ? "Missing next 5m" : na(volume) or volume<=0 ? "No volume" : halted ? "Data gap" : na(fillRisk) ? "Risk unavailable" : "Open below risk"
+            lastEvent:="Skipped "+clock(time)
+            label.new(bar_index,high,"SKIP "+clock(time)+"\n"+fillInfo,style=label.style_label_down,color=color.orange,textcolor=color.black,size=size.small)
+    if not na(entry)
+        if showBoxes
+            box.set_right(rewardBox,bar_index+1)
+            box.set_right(riskBox,bar_index+1)
+            line.set_x2(entryLine,bar_index+1)
+        // Gap at open takes precedence. If both extremes touch, stop wins.
+        if open<=stop
+            exitPrice:=open
+            exitTag:="STOP GAP"
+        else if open>=target
+            exitPrice:=target
+            exitTag:="TP"
+        else if low<=stop
+            exitPrice:=stop
+            exitTag:=locked ? "BE +1" : "SL"
+        else if high>=target
+            exitPrice:=target
+            exitTag:="TP"
+        else if cm>=915
+            exitPrice:=close
+            exitTag:="15:15 EXIT"
+        else if useBreakeven and not locked and high>=entry+risk
+            stop:=math.round_to_mintick(entry+1.0)
+            locked:=true
+            moved:=true
+        if not na(exitPrice)
+            exited:=true
+            pnl=exitPrice-entry
+            total+=1
+            points+=pnl
+            dayPts+=pnl
+            if pnl>0
+                wins+=1
+                won:=true
+            lastEvent:=exitTag+" "+fmt(exitPrice)
+            label.new(bar_index,high+rng*0.25,lastEvent+"\n"+fmt(pnl)+" pts",style=label.style_label_down,color=pnl>0 ? color.green : color.maroon,textcolor=color.white,size=size.small)
+            entry:=na
+            locked:=false
+    if eligible and pattern and na(entry) and count<maxTradesPerDay and not (stopAfterFirstWin and won) and close>dist
+        signal:=true
+        fillInfo:="Next open pending"
+        lastEvent:="Setup "+clock(time_close)
+        label.new(bar_index,low-math.min(rng*0.12,3.0),sideName(pj)+" SETUP "+clock(time_close)+"\n"+(cut ? "Cut" : wick ? "Wick" : "Bounce")+" / Risk "+fmt(dist),style=label.style_label_up,color=color.navy,textcolor=color.white,size=size.tiny)
+// A provisional drawing is visible during the fill candle. The ledger commits on close.
+if barstate.isrealtime and not barstate.isconfirmed and due and canFill and showBoxes
+    tmpSL=math.round_to_mintick(open-fillRisk)
+    tmpTP=math.round_to_mintick(open+rrRatio*fillRisk)
+    box.new(bar_index,tmpTP,bar_index+1,open,border_color=color.teal,bgcolor=color.new(color.teal,75))
+    box.new(bar_index,open,bar_index+1,tmpSL,border_color=color.red,bgcolor=color.new(color.red,78))
+    label.new(bar_index,tmpSL,"SIM "+sideName(side)+" "+fmt(open)+"\nSL "+fmt(tmpSL)+"  TP "+fmt(tmpTP),style=label.style_label_up,color=color.navy,textcolor=color.white)
+plot(showVwap ? optVwap : na,"Option VWAP",color=color.orange,linewidth=2)
+plot(showOptEma ? optEma : na,"Reference EMA",color=color.aqua)
+plot(filled ? open : na,"Fill price",style=plot.style_circles,color=color.blue,linewidth=3)
+plot(exited ? exitPrice : na,"Exit price",style=plot.style_circles,color=color.orange,linewidth=3)
+plot(not na(entry) ? stop : na,"Active stop after close",color=color.red,style=plot.style_linebr,linewidth=2)
+plot(not na(entry) ? target : na,"Target",color=color.teal,style=plot.style_linebr)
+plot(pj,"PJ watch (+1 CE, -1 PE)",display=display.data_window)
+if watchNow
+    label.new(bar_index,high,"PJ "+pjMode+" "+pjContract,style=label.style_label_down,color=pj!=side ? color.gray : pj==1 ? color.teal : color.maroon,textcolor=color.white,size=size.small)
+plotshape(filled,"Fill candle",shape.triangleup,location.belowbar,color.lime,size=size.tiny)
+alertcondition(signal and pj==1,"CE setup","PJ CE / AKAL setup confirmed at bar close. Next open simulation.")
+alertcondition(signal and pj==-1,"PE setup","PJ PE / AKAL setup confirmed at bar close. Next open simulation.")
+alertcondition(exited,"AKAL exit","AKAL simulated exit. Inspect chart.")
+alertcondition(moved,"Stop moved","AKAL stop to entry plus one from next bar.")
+var table panel=table.new(position.top_right,2,14,border_width=1)
+row(int i,string name,string val,color col) =>
+    table.cell(panel,0,i,name,bgcolor=color.navy,text_color=color.white,text_size=size.small)
+    table.cell(panel,1,i,val,bgcolor=col,text_color=color.white,text_size=size.small)
 if showPanel and barstate.islast
-    biasColor = spotBias == 1 ? color.teal : spotBias == -1 ? color.maroon : color.gray
-    alignText = spotBiasMode == "OFF (Option Chart Only)" ? "OPTION ONLY" : (isMorning and spotBiasMode == "Morning Free + V11 HTF") ? (isAligned ? "MORNING READY" : "5m OPPOSED") : microConflict ? "5m OPPOSED - WAIT" : isAligned ? "ALIGNED - READY" : "WAIT / SWITCH STRIKE"
-    alignCol  = isAligned ? color.green : color.orange
-    table.cell(panel, 0, 0, "Market Compass", bgcolor=color.navy, text_color=color.white, text_size=size.small)
-    table.cell(panel, 1, 0, biasText(spotBias), bgcolor=biasColor, text_color=color.white, text_size=size.small)
-    table.cell(panel, 0, 1, "Spot 5 / 15 / 30", bgcolor=color.navy, text_color=color.white, text_size=size.small)
-    table.cell(panel, 1, 1, wordText(spot5) + " / " + wordText(spot15) + " / " + wordText(spot30), bgcolor=color.black, text_color=color.white, text_size=size.small)
-    table.cell(panel, 0, 2, "Option Chart", bgcolor=color.navy, text_color=color.white, text_size=size.small)
-    table.cell(panel, 1, 2, sideLabel, bgcolor=color.black, text_color=color.white, text_size=size.small)
-    table.cell(panel, 0, 3, "Status", bgcolor=color.navy, text_color=color.white, text_size=size.small)
-    table.cell(panel, 1, 3, alignText, bgcolor=alignCol, text_color=color.white, text_size=size.small)
-    table.cell(panel, 0, 4, "Option VWAP", bgcolor=color.navy, text_color=color.white, text_size=size.small)
-    table.cell(panel, 1, 4, str.tostring(optVwap, format.mintick), bgcolor=color.black, text_color=color.yellow, text_size=size.small)
-    table.cell(panel, 0, 5, "Trades Today", bgcolor=color.navy, text_color=color.white, text_size=size.small)
-    table.cell(panel, 1, 5, str.tostring(tradesToday) + " / " + str.tostring(maxTradesPerDay) + (posSide == 1 ? (beLocked ? " (BE)" : " (OPEN)") : ""), bgcolor=posSide == 1 ? color.teal : color.black, text_color=color.white, text_size=size.small)
+    waiting=reset and not barstate.isconfirmed
+    status=waiting ? "Opening" : not optOK ? "Unrecognized option" : not sideOK ? "Check CE / PE" : not strikeOK ? "Unknown strike" : not na(entry) ? "Simulated long" : halted ? "Data gap" : not intact ? pjStatus : not regular ? "Session closed" : not synced and barstate.isconfirmed ? "Feed unavailable" : pj==0 ? pjStatus : pj!=side ? "Requires "+sideName(pj)+" side" : signal or (due and not barstate.isconfirmed) ? "Pending next open" : count>=maxTradesPerDay or (won and stopAfterFirstWin) ? "Day locked" : not inWindow ? "Outside window" : not ready ? "Load prior bars" : not timing ? "Next candle" : not (cut or wick or bounce) ? "Wait VWAP" : not strong ? "Weak candle" : not rsiOK ? "RSI blocked" : not nearby ? "Extended" : not emaOK ? "EMA blocked" : "Monitoring"
+    row(0,"PJ "+pjMode,waiting or pj==0 ? "WAIT" : pjContract+" "+clock(pjTime),waiting or pj==0 ? color.gray : pj==1 ? color.teal : color.maroon)
+    row(1,"Opening ATM",waiting or na(atm) ? "-" : str.tostring(atm),color.black)
+    row(2,"Detected option",str.tostring(strike)+" "+sideName(side),color.black)
+    row(3,"AKAL",status,color.navy)
+    row(4,"Option VWAP",waiting ? "-" : fmt(optVwap),color.black)
+    row(5,"Entry / SL / TP",waiting ? "-" : na(entry) ? lastLevels : fmt(entry)+" / "+fmt(stop)+" / "+fmt(target),color.black)
+    row(6,"Last event",waiting ? "-" : lastEvent,color.black)
+    row(7,"Today fills / pts",waiting ? "-" : str.tostring(count)+" / "+fmt(dayPts),color.black)
+    row(8,"Closed / positive",str.tostring(total)+" / "+str.tostring(wins),color.black)
+    row(9,"Gross points",fmt(points),color.black)
+    row(10,"Scope","This option only",color.navy)
+    row(11,"Source",waiting ? "-" : futureUsed,color.black)
+    row(12,"Ticker",syminfo.ticker,color.black)
+    row(13,"Fill check",waiting ? "-" : fillInfo,color.navy)

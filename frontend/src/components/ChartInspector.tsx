@@ -12,6 +12,7 @@ import {
 } from 'lightweight-charts';
 import { Calendar, Crosshair, Info } from 'lucide-react';
 import { api } from '../api';
+import { attachPositionBoxOverlay } from '../utils/positionBoxOverlay';
 import type { BacktestTrade, DayCandlesResponse, UnderlyingSymbol } from '../types';
 
 interface Props {
@@ -163,6 +164,7 @@ export const ChartInspector: React.FC<Props> = ({
       wickDownColor: '#F43F5E',
     });
 
+    let detachBoxes: (() => void) | null = null;
     const activeTrade =
       selectedTrade && selectedTrade.date === dayData.date
         ? selectedTrade
@@ -226,6 +228,24 @@ export const ChartInspector: React.FC<Props> = ({
         if (safeMarkers.length > 0) {
           createSeriesMarkers(candleSeries, safeMarkers);
         }
+      }
+
+      if (mainContainerRef.current && dayData.trades.length > 0) {
+        detachBoxes = attachPositionBoxOverlay(
+          mainChart,
+          candleSeries,
+          mainContainerRef.current,
+          dayData.trades.map((t) => ({
+            entryTs: t.entry_ts,
+            exitTs: t.exit_ts,
+            entryPrice: t.option_entry ?? t.entry_spot,
+            slPrice: t.option_sl ?? t.sl_spot,
+            targetPrice: t.option_target ?? t.target_spot,
+            points: t.option_exit != null && t.option_entry != null ? Number((t.option_exit - t.option_entry).toFixed(2)) : undefined,
+            pnl: t.net_pnl,
+            exitReason: t.exit_reason,
+          }))
+        );
       }
 
       if (activeTrade && activeTrade.option_entry != null) {
@@ -348,6 +368,24 @@ export const ChartInspector: React.FC<Props> = ({
         }
       }
 
+      if (mainContainerRef.current && dayData.trades.length > 0) {
+        detachBoxes = attachPositionBoxOverlay(
+          mainChart,
+          candleSeries,
+          mainContainerRef.current,
+          dayData.trades.map((t) => ({
+            entryTs: t.entry_ts,
+            exitTs: t.exit_ts,
+            entryPrice: t.entry_spot,
+            slPrice: t.sl_spot,
+            targetPrice: t.target_spot,
+            points: Number((t.exit_spot - t.entry_spot).toFixed(2)),
+            pnl: t.net_pnl,
+            exitReason: t.exit_reason,
+          }))
+        );
+      }
+
       if (activeTrade) {
         candleSeries.createPriceLine({
           price: activeTrade.entry_spot,
@@ -432,6 +470,7 @@ export const ChartInspector: React.FC<Props> = ({
 
     return () => {
       window.removeEventListener('resize', handleResize);
+      detachBoxes?.();
       mainChart.remove();
       stochChart.remove();
     };

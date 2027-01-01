@@ -2,19 +2,21 @@
 indicator("AKAL 916 Fibonacci", shorttitle="916 Fib", overlay=true, max_labels_count=400, max_lines_count=200, max_boxes_count=200)
 
 // ============================================================================
-// AKAL 916 Fibonacci V2/V3b (1-Minute Close Breakout for Option Strikes)
+// AKAL 916 Fibonacci (1-Minute Opening Breakout for Option Strikes)
 // - Captures 09:15 IST 1m candle: H1 = high, L1 = low, Range = H1 - L1
-// - Entry Trigger (>= 09:16 IST up to Cutoff): First 1m close > H1 (Max 1/day)
-// - V2 (Default): Range <= 60 => SL = L1, TP = L1 + 1.618 * Range
-//                 Range >  60 => SL = Entry - 0.50 * Range, TP = Entry + 1.5 * Risk
-// - V3b (Capped): Max SL <= 25 pts, TP = 1.3R, BE lock (+1 pt) at +1.0R
+// - Entry Trigger (09:16–11:30 IST): First 1m touch high >= H1 + 0.55 (Max 1/day)
+// - Range <  30 => SL = L1, TP = L1 + 1.618 * Range
+// - Range >= 30 => SL = Entry - 30.0 (Max 30 pts SL),
+//                  TP = L1 + 1.618 * Range (30 <= Range <= 60) or Entry + 45.0 (Range > 60)
+// - 12:00 PM IST mid-day status alert if still in trade; EOD Square-Off at 15:00 IST
 // ============================================================================
 
 exitMode   = input.string("V2: Fib 1.618", "Exit Mode", options=["V2: Fib 1.618", "V3b: Max SL 25 + 1.3R + BE@1R"])
+fibExt     = input.float(1.618, "Fibonacci Target Extension (e.g. 1.618 or 1.168)", minval=1.0, step=0.05)
 cutoffHour = input.int(11, "Last Entry Hour (IST)", minval=9, maxval=15)
 cutoffMin  = input.int(30, "Last Entry Minute (IST)", minval=0, maxval=59)
 eodHour    = input.int(15, "EOD Square-Off Hour (IST)", minval=14, maxval=15)
-eodMin     = input.int(15, "EOD Square-Off Minute (IST)", minval=0, maxval=30)
+eodMin     = input.int(0, "EOD Square-Off Minute (IST)", minval=0, maxval=30)
 showBoxes  = input.bool(true, "Draw TP/SL Boxes")
 showPanel  = input.bool(true, "Show 916 Fib Info Panel")
 
@@ -58,7 +60,7 @@ if barstate.isconfirmed and istHHMM == 915
     h1 := high
     l1 := low
     rng1 := math.max(syminfo.mintick, h1 - l1)
-    modeTag := useV3b ? "V3b: MaxSL25 1.3R+BE" : (rng1 <= 60.0 ? "V2: <=60 Fib 1.618" : "V2: >60 50% 1.5R")
+    modeTag := useV3b ? "V3b: MaxSL25 1.3R+BE" : (rng1 < 30.0 ? "Fib " + str.tostring(fibExt) : (rng1 <= 60.0 ? "Max30 Fib " + str.tostring(fibExt) : "Max30 1:1.5R"))
 
 // Manage active trade
 if barstate.isconfirmed and posSide == 1
@@ -79,34 +81,39 @@ if barstate.isconfirmed and posSide == 1
         if showBoxes and not na(lossBox)
             box.set_bottom(lossBox, slLvl)
     else if istHHMM >= (eodHour * 100 + eodMin)
-        label.new(bar_index, close, "EOD EXIT", style=label.style_label_down, color=color.gray, textcolor=color.white, size=size.tiny)
+        label.new(bar_index, close, "EOD EXIT 15:00", style=label.style_label_down, color=color.gray, textcolor=color.white, size=size.tiny)
         posSide := 0
         beLocked := false
+    else if istHour == 12 and istMin == 0
+        label.new(bar_index, high, "12:00 STATUS: OPEN\nClose: " + str.tostring(close, format.mintick), style=label.style_label_down, color=color.blue, textcolor=color.white, size=size.tiny)
+        alert("AKAL 916 Fibonacci 12:00 PM IST Status: Still in trade | Entry: " + str.tostring(entryLvl, format.mintick) + " | Close: " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
 
-// Check 09:16+ 1m candle CLOSE > H1 entry (1 trade/day)
+// Check 09:16–11:30 breakout (high >= H1 + 0.55 -> immediate entry at H1 + 0.55, 1 trade/day)
 cutoffHHMM = cutoffHour * 100 + cutoffMin
 inEntryWindow = istHHMM >= 916 and istHHMM <= cutoffHHMM
 bool buySignal = false
 
-if barstate.isconfirmed and not tradedToday and posSide == 0 and inEntryWindow and not na(h1) and close > h1
+if barstate.isconfirmed and not tradedToday and posSide == 0 and inEntryWindow and not na(h1) and high >= (h1 + 0.55)
     buySignal := true
     tradedToday := true
     posSide := 1
     beLocked := false
-    entryLvl := close
+    entryLvl := h1 + 0.55
     if useV3b
         rawSl = rng1 <= 35.0 ? l1 : (entryLvl - 0.50 * rng1)
         posRisk := math.min(math.max(entryLvl - rawSl, 6.0), 25.0)
         slLvl := math.max(1.0, entryLvl - posRisk)
         tpLvl := entryLvl + 1.3 * posRisk
     else
-        if rng1 <= 60.0
+        if rng1 < 30.0
             slLvl := l1
-            tpLvl := l1 + 1.618 * rng1
+            tpLvl := l1 + fibExt * rng1
+        else if rng1 <= 60.0
+            slLvl := math.max(1.0, entryLvl - 30.0)
+            tpLvl := l1 + fibExt * rng1
         else
-            risk = 0.50 * rng1
-            slLvl := math.max(1.0, entryLvl - risk)
-            tpLvl := entryLvl + 1.5 * risk
+            slLvl := math.max(1.0, entryLvl - 30.0)
+            tpLvl := entryLvl + 45.0
         posRisk := math.max(1.0, entryLvl - slLvl)
     if showBoxes
         profitBox := box.new(bar_index, tpLvl, bar_index + 1, entryLvl, border_color=color.new(color.green, 35), bgcolor=color.new(color.green, 82))
@@ -118,7 +125,7 @@ plot(posSide == 1 ? slLvl : na, "Stop Loss", color=color.red, linewidth=1, style
 plot(posSide == 1 ? tpLvl : na, "Target", color=color.lime, linewidth=2, style=plot.style_linebr)
 
 plotshape(buySignal, title="916 Fib BUY", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.small)
-alertcondition(buySignal, title="916 Fib BUY", message="AKAL 916 Fibonacci: 1m Close > H1 Breakout BUY triggered!")
+alertcondition(buySignal, title="916 Fib BUY", message="AKAL 916 Fibonacci: high >= H1 + 0.55 Breakout BUY triggered!")
 
 var table panel = table.new(position.top_right, 2, 5, border_width=1)
 if showPanel and barstate.islast

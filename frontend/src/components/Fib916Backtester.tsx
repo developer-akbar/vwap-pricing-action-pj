@@ -19,6 +19,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { api } from '../api';
+import { attachPositionBoxOverlay } from '../utils/positionBoxOverlay';
 import type {
   ExpiredBacktestResponse,
   ExpiredQuota,
@@ -95,8 +96,9 @@ export const Fib916Backtester: React.FC = () => {
 
   // Clean 4-Control Set for 916 Fibonacci (1m)
   const [strikeOffset, setStrikeOffset] = useState<number>(0); // 0 = ATM, -1 = ±50 (1-Strike OTM)
-  const [skipNeutralDays, setSkipNeutralDays] = useState<boolean>(true);
+  const [skipNeutralDays, setSkipNeutralDays] = useState<boolean>(false);
   const [fibCapSl25, setFibCapSl25] = useState<boolean>(false); // false = V2 (Fib 1.618), true = V3b (Max SL 25 + 1.3R + BE@1R)
+  const [fibExt, setFibExt] = useState<number>(1.618);
   const [cutoffTime, setCutoffTime] = useState<string>('11:30');
   const [skip0DteExpiry, setSkip0DteExpiry] = useState<boolean>(false);
   const lotSize = underlying.includes('SENSEX') ? 20 : 65;
@@ -178,6 +180,8 @@ export const Fib916Backtester: React.FC = () => {
           end_hour: endHour || 11,
           end_min: endMin || 30,
           fib_cap_sl_25: fibCapSl25,
+          fib_entry_mode: 'TOUCH',
+          fib_ext: fibExt,
           skip_0dte_expiry: skip0DteExpiry,
           lot_size: lotSize,
         },
@@ -362,6 +366,21 @@ export const Fib916Backtester: React.FC = () => {
     }
 
     chart.timeScale().fitContent();
+    const detachBoxes = attachPositionBoxOverlay(
+      chart,
+      candleSeries,
+      chartContainerRef.current,
+      activeContractResult.trades.map((t) => ({
+        entryTs: t.entry_ts,
+        exitTs: t.exit_ts,
+        entryPrice: t.entry_price,
+        slPrice: t.sl_price,
+        targetPrice: t.target_price,
+        points: t.points,
+        pnl: t.pnl,
+        exitReason: t.exit_reason,
+      }))
+    );
     const handleResize = () => {
       if (chartContainerRef.current) {
         chart.applyOptions({ width: chartContainerRef.current.clientWidth });
@@ -370,6 +389,7 @@ export const Fib916Backtester: React.FC = () => {
     window.addEventListener('resize', handleResize);
     return () => {
       window.removeEventListener('resize', handleResize);
+      detachBoxes();
       chart.remove();
     };
   }, [activeContractResult]);
@@ -401,7 +421,7 @@ export const Fib916Backtester: React.FC = () => {
             916 Fibonacci (1-Minute Opening Breakout)
           </h2>
           <p className="text-xs text-gray-400">
-            09:15 1m Range • First 1m close &gt; H1 (09:16–Cutoff) • 1 Trade/Day • Real FYERS 1m Expired Options (No Synthetic Data)
+            Entry: H1 + 0.55 • Max SL: 30 pts • 11:30 Abort • 15:00 Exit • Real FYERS 1m Expired Options (No Synthetic Data)
           </p>
         </div>
         {quota && (
@@ -600,7 +620,7 @@ export const Fib916Backtester: React.FC = () => {
         <div className="mb-3 text-xs font-semibold uppercase tracking-wider text-gray-400">
           2. 916 Fibonacci Controls (1m Resolution • Lot {lotSize})
         </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <div>
             <label className="mb-1 block text-[11px] text-gray-400">Strike Mode</label>
             <select
@@ -619,8 +639,8 @@ export const Fib916Backtester: React.FC = () => {
               onChange={(e) => setSkipNeutralDays(e.target.value === 'SKIP_NEUTRAL')}
               className="w-full rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-2 text-xs text-gray-100"
             >
-              <option value="SKIP_NEUTRAL">Skip NEUTRAL Days (Recommended)</option>
-              <option value="ALL">Trade All Days (CE vs PE Race)</option>
+              <option value="ALL">Trade All Days (CE vs PE Race — FIA Default)</option>
+              <option value="SKIP_NEUTRAL">Skip NEUTRAL Days (Futures Bias)</option>
             </select>
           </div>
           <div>
@@ -630,8 +650,22 @@ export const Fib916Backtester: React.FC = () => {
               onChange={(e) => setFibCapSl25(e.target.value === 'V3B')}
               className="w-full rounded-lg border border-amber-500/40 bg-[#0B0F19] px-3 py-2 text-xs font-semibold text-amber-300"
             >
-              <option value="V2">V2: Fib 1.618 Target (86% WR)</option>
+              <option value="V2">V2: Fib Extension Target</option>
               <option value="V3B">V3b: Cap SL &le; 25 + 1.3R + BE@1.0R</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-gray-400">Fib Extension</label>
+            <select
+              value={fibExt}
+              disabled={fibCapSl25}
+              onChange={(e) => setFibExt(Number(e.target.value))}
+              className="w-full rounded-lg border border-cyan-500/40 bg-[#0B0F19] px-3 py-2 text-xs font-semibold text-cyan-300 disabled:opacity-40"
+            >
+              <option value={1.618}>1.618 (Standard Fib)</option>
+              <option value={1.168}>1.168 (Conservative Fib)</option>
+              <option value={1.272}>1.272 (Mid Fib)</option>
+              <option value={2.0}>2.000 (1:1 Extension)</option>
             </select>
           </div>
           <div>

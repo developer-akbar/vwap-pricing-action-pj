@@ -884,7 +884,7 @@ def _evaluate_v5_live_copilot(
         "body_min_40": False,
         "close_top_40": False,
         "atr_rsi_guard": True,
-        "in_v5_window": time(9, 19) <= now_ist.time() <= time(11, 30),
+        "in_v5_window": time(9, 20) <= now_ist.time() <= time(11, 30),
     }
     v5_signal_active = False
     if opt_ltp > 0 and morning_bias not in ("NEUTRAL", "WAITING"):
