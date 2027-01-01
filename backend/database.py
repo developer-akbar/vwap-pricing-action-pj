@@ -658,6 +658,26 @@ def list_cached_fib916_keys(underlying: str, resolution: str = "1") -> set[tuple
         }
 
 
+def get_cached_fib916_all_for_underlying(
+    underlying: str, resolution: str = "1"
+) -> dict[tuple[str, int, str, str], tuple[list[dict[str, Any]], str]]:
+    """Bulk-load all cached FIB_916 sessions for an underlying in one DB query."""
+    out: dict[tuple[str, int, str, str], tuple[list[dict[str, Any]], str]] = {}
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT expiry_date, strike, option_type, trade_date, option_symbol, candles_json
+            FROM fib916_candles_cache
+            WHERE underlying = ? AND resolution = ?
+            """,
+            (underlying, str(resolution)),
+        ).fetchall()
+        for r in rows:
+            key = (str(r["expiry_date"]), int(r["strike"]), str(r["option_type"]).upper(), str(r["trade_date"]))
+            out[key] = (json.loads(r["candles_json"]), str(r["option_symbol"] or ""))
+    return out
+
+
 def get_cached_expired_contracts(underlying: str, expiry_date: str) -> list[dict[str, Any]] | None:
     """Return cached expired contracts list for (underlying, expiry_date), or None."""
     with get_conn() as conn:

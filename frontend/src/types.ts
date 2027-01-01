@@ -466,3 +466,29 @@ export interface ScanTradingDaysResponse {
   days: ScannedTradingDay[];
   quota: ExpiredQuota;
 }
+
+export interface Fib916PrepareStatus {
+  job_id: string | null;
+  status: 'IDLE' | 'RUNNING' | 'PAUSED' | 'COMPLETED' | 'CANCELLED' | 'FAILED';
+  underlying: string;
+  total_sessions: number;
+  total_contracts: number;
+  completed_contracts: number;
+  progress_pct: number;
+  current_date: string | null;
+  api_calls: number;
+  cache_hits: number;
+  retries: number;
+  failed_contracts: Array<{
+    date: string;
+    expiry_date: string;
+    strike: number;
+    side: string;
+    reason: string;
+    symbol?: string | null;
+  }>;
+  elapsed_sec: number;
+  eta_sec: number | null;
+  error: string | null;
+  updated_cache_keys?: string[];
+}

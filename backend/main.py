@@ -23,6 +23,13 @@ from expired_options_service import (
     fetch_expired_contracts_v3,
     fetch_expiry_dates_v3,
     get_expired_quota_status,
+    get_fib916_chart_candles,
+    get_fib916_prepare_status,
+    pause_fib916_prepare_job,
+    resume_fib916_prepare_job,
+    retry_fib916_prepare_failed,
+    cancel_fib916_prepare_job,
+    start_fib916_prepare_job,
     run_expired_batch_backtest,
     run_expired_options_backtest,
     scan_trading_days_v3,
@@ -146,9 +153,32 @@ class ScannerModeRequest(BaseModel):
     underlying: str = Field(default_factory=get_current_nifty_futures_symbol)
 
 
+def _get_git_commit_short() -> str:
+    try:
+        import subprocess
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=os.path.dirname(os.path.abspath(__file__)),
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        )
+        return out.decode("utf-8").strip() or "unknown"
+    except Exception:
+        return "unknown"
+
+
+_BACKEND_GIT_COMMIT = _get_git_commit_short()
+_FIB916_SCHEMA_VERSION = "2026-01-fib916-v2"
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"status": "ok", "timestamp": datetime.now(IST).isoformat()}
+    return {
+        "status": "ok",
+        "timestamp": datetime.now(IST).isoformat(),
+        "git_commit": _BACKEND_GIT_COMMIT,
+        "fib916_schema_version": _FIB916_SCHEMA_VERSION,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1035,3 +1065,60 @@ def expired_bt_run_batch(req: ExpiredBatchBacktestRequest) -> dict[str, Any]:
         return run_expired_batch_backtest(req.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class Fib916ChartRequest(BaseModel):
+    underlying: str = "NSE:NIFTY50-INDEX"
+    date: str
+    expiry_date: str
+    strike: float
+    option_type: str
+
+
+@app.post("/api/expired-bt/fib916-chart")
+def expired_bt_fib916_chart(req: Fib916ChartRequest) -> dict[str, Any]:
+    try:
+        return get_fib916_chart_candles(req.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+class PrepareDataRequest(BaseModel):
+    underlying: str = "NSE:NIFTY50-INDEX"
+    days: list[dict[str, Any]]
+
+
+@app.post("/api/expired-bt/prepare-data/start")
+def expired_bt_prepare_start(req: PrepareDataRequest) -> dict[str, Any]:
+    try:
+        return start_fib916_prepare_job(req.underlying, req.days)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/api/expired-bt/prepare-data/status")
+def expired_bt_prepare_status() -> dict[str, Any]:
+    return get_fib916_prepare_status()
+
+
+@app.post("/api/expired-bt/prepare-data/pause")
+def expired_bt_prepare_pause() -> dict[str, Any]:
+    return pause_fib916_prepare_job()
+
+
+@app.post("/api/expired-bt/prepare-data/resume")
+def expired_bt_prepare_resume() -> dict[str, Any]:
+    return resume_fib916_prepare_job()
+
+
+@app.post("/api/expired-bt/prepare-data/cancel")
+def expired_bt_prepare_cancel() -> dict[str, Any]:
+    return cancel_fib916_prepare_job()
+
+
+@app.post("/api/expired-bt/prepare-data/retry-failed")
+def expired_bt_prepare_retry() -> dict[str, Any]:
+    try:
+        return retry_fib916_prepare_failed()
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc

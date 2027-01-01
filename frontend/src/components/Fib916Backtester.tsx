@@ -106,13 +106,44 @@ export const Fib916Backtester: React.FC = () => {
   const [brokeragePerOrder, setBrokeragePerOrder] = useState<number>(20);
   const [taxesPct, setTaxesPct] = useState<number>(0.1);
   const [slippagePts, setSlippagePts] = useState<number>(0);
+  const [backendInfo, setBackendInfo] = useState<{ git_commit?: string; fib916_schema_version?: string } | null>(null);
+  const [prepareJob, setPrepareJob] = useState<import('../types').Fib916PrepareStatus | null>(null);
+  const [loadedCandlesMap, setLoadedCandlesMap] = useState<Record<string, import('../types').ExpiredCandlePoint[]>>({});
   const lotSize = underlying.includes('SENSEX') ? 20 : 65;
 
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     api.getExpiredQuota().then(setQuota).catch(() => {});
+    api.getBackendHealth().then(setBackendInfo).catch(() => {});
+    api.getFib916PrepareStatus().then(setPrepareJob).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!prepareJob || (prepareJob.status !== 'RUNNING' && prepareJob.status !== 'PAUSED')) return;
+    const id = window.setInterval(async () => {
+      try {
+        const st = await api.getFib916PrepareStatus();
+        setPrepareJob(st);
+        if (st.updated_cache_keys && st.updated_cache_keys.length > 0) {
+          const updatedSet = new Set(st.updated_cache_keys);
+          setScannedDays((prev) =>
+            prev.map((d) => ({
+              ...d,
+              ce_cached: d.ce_cached || updatedSet.has(`${d.date}|CE`),
+              pe_cached: d.pe_cached || updatedSet.has(`${d.date}|PE`),
+            }))
+          );
+        }
+        if (st.status === 'COMPLETED' || st.status === 'CANCELLED' || st.status === 'FAILED') {
+          api.getExpiredQuota().then(setQuota).catch(() => {});
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 1500);
+    return () => window.clearInterval(id);
+  }, [prepareJob?.status]);
 
   // Invalidate stale scans & results whenever Step 1 scan inputs change
   useEffect(() => {
@@ -137,8 +168,17 @@ export const Fib916Backtester: React.FC = () => {
   const isDayZeroQuota = (d: ScannedTradingDay): boolean => {
     const wantCe = !skipNeutralDays || d.spot_bias === 'CALL';
     const wantPe = !skipNeutralDays || d.spot_bias === 'PUT';
-    return (!wantCe || d.ce_cached || !!d.is_active) && (!wantPe || d.pe_cached || !!d.is_active);
+    return (!wantCe || d.ce_cached) && (!wantPe || d.pe_cached);
   };
+
+  const cacheCoverageStats = useMemo(() => {
+    const total = scannedDays.length;
+    const ceCount = scannedDays.filter((d) => d.ce_cached).length;
+    const peCount = scannedDays.filter((d) => d.pe_cached).length;
+    const bothCount = scannedDays.filter((d) => d.ce_cached && d.pe_cached).length;
+    const missingContracts = scannedDays.reduce((acc, d) => acc + (d.ce_cached ? 0 : 1) + (d.pe_cached ? 0 : 1), 0);
+    return { total, ceCount, peCount, bothCount, missingContracts };
+  }, [scannedDays]);
 
   const cachedDaysCount = useMemo(
     () => scannedDays.filter(isDayZeroQuota).length,
@@ -169,7 +209,7 @@ export const Fib916Backtester: React.FC = () => {
     }
   };
 
-  const runBatch = async (maxUncached: number | null) => {
+  const runBatch = async (maxUncached: number | null, cachedOnly = false) => {
     const chosen = scannedDays.filter((d) => selectedDates[d.date]);
     if (chosen.length === 0) {
       setError('Select at least one trading day from Step 1.');
@@ -178,6 +218,7 @@ export const Fib916Backtester: React.FC = () => {
     const [endHour, endMin] = cutoffTime.split(':').map((x) => Number(x) || 0);
     setRunning(true);
     setError(null);
+    setLoadedCandlesMap({});
     try {
       const res = await api.runExpiredBatchBacktest({
         underlying,
@@ -186,7 +227,7 @@ export const Fib916Backtester: React.FC = () => {
         side_mode: skipNeutralDays ? 'V11_GUIDED' : 'BOTH',
         plan_mode: 'PRIME',
         skip_neutral_days: skipNeutralDays,
-        max_uncached_calls: maxUncached,
+        max_uncached_calls: cachedOnly ? 0 : maxUncached,
         days: chosen,
         params: {
           end_hour: endHour || 11,
@@ -200,14 +241,53 @@ export const Fib916Backtester: React.FC = () => {
           brokerage_per_order: brokeragePerOrder,
           taxes_pct: taxesPct,
           slippage_pts: slippagePts,
+          cached_only: cachedOnly,
         },
       });
+      const hasRequiredTopLevel =
+        !!res.applied_settings &&
+        Array.isArray(res.day_statuses) &&
+        !!res.skip_summary &&
+        !!res.quota_reconciliation &&
+        res.summary.gross_pnl !== undefined &&
+        res.summary.total_costs !== undefined;
+      const hasRequiredTrades = (res.trades ?? []).every(
+        (t) =>
+          t.ce_symbol !== undefined &&
+          t.pe_symbol !== undefined &&
+          t.sim_mode !== undefined &&
+          t.lot_size !== undefined &&
+          t.original_sl !== undefined &&
+          t.gross_points !== undefined &&
+          t.net_points !== undefined &&
+          t.costs_rs !== undefined
+      );
+      if (!hasRequiredTopLevel || !hasRequiredTrades) {
+        setResult(null);
+        setError(
+          'Backend Version Mismatch: /api/expired-bt/run-batch is missing required FIB_916 v2 fields (applied_settings, day_statuses, skip_summary, quota_reconciliation, gross_pnl, total_costs, or per-trade fields). Restart the local backend on port 8000.'
+        );
+        return;
+      }
+
       setResult(res);
       setQuota(res.quota);
       if (res.contracts.length > 0) {
         const withTrades = res.contracts.find((c) => c.trade_count > 0) ?? res.contracts[0];
         setActiveChartKey(`${withTrades.date ?? ''}|${withTrades.symbol}`);
       }
+      // Refresh Step 1 CE & PE cache status automatically after each batch
+      api.scanExpiredTradingDays({
+        underlying,
+        range_from: rangeFrom,
+        range_to: rangeTo,
+        resolution: '1',
+        direction_mode: 'VWAP_MORNING_BO',
+        strike_offset: strikeOffset,
+      }).then((scanRes) => {
+        setScannedDays(scanRes.days);
+        setQuota(scanRes.quota);
+      }).catch(() => {});
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : '916 Fibonacci backtest failed');
     } finally {
@@ -217,11 +297,31 @@ export const Fib916Backtester: React.FC = () => {
 
   const activeContractResult = useMemo(() => {
     if (!result || result.contracts.length === 0) return null;
-    return (
+    const base =
       result.contracts.find((c) => `${c.date ?? ''}|${c.symbol}` === activeChartKey) ??
-      result.contracts[0]
-    );
-  }, [result, activeChartKey]);
+      result.contracts[0];
+    const key = `${base.date ?? ''}|${base.symbol}`;
+    if (base.candles.length === 0 && loadedCandlesMap[key]) {
+      return { ...base, candles: loadedCandlesMap[key] };
+    }
+    return base;
+  }, [result, activeChartKey, loadedCandlesMap]);
+
+  useEffect(() => {
+    if (!activeContractResult || activeContractResult.candles.length > 0) return;
+    if (!activeContractResult.date || activeContractResult.strike == null) return;
+    const key = `${activeContractResult.date}|${activeContractResult.symbol}`;
+    if (loadedCandlesMap[key]) return;
+    api.getFib916ChartCandles({
+      underlying,
+      date: activeContractResult.date,
+      expiry_date: activeContractResult.expiry_date,
+      strike: activeContractResult.strike,
+      option_type: activeContractResult.option_type,
+    }).then((res) => {
+      setLoadedCandlesMap((prev) => ({ ...prev, [key]: res.candles }));
+    }).catch(() => {});
+  }, [activeContractResult, underlying, loadedCandlesMap]);
 
   const { equitySvg, monthlyPnl, maxMonthlyAbs } = useMemo(() => {
     const trades = result?.trades ?? [];
@@ -444,11 +544,18 @@ export const Fib916Backtester: React.FC = () => {
             Entry: H1 + 0.55 • Max SL: 30 pts • 11:30 Abort • 15:00 Exit • Real FYERS 1m Expired Options (No Synthetic Data)
           </p>
         </div>
-        {quota && (
-          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300">
-            FYERS Prime • 1m Cache Ready
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {backendInfo && (
+            <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-1.5 font-mono text-[11px] text-cyan-300">
+              Build: {backendInfo.git_commit ?? 'unknown'} • {backendInfo.fib916_schema_version ?? 'legacy'}
+            </div>
+          )}
+          {quota && (
+            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300">
+              FYERS Prime • 1m Cache Ready
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Step 1: Scan & 1m Cache Status */}
@@ -561,24 +668,80 @@ export const Fib916Backtester: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => runBatch(40)}
-                  disabled={running}
+                  onClick={async () => {
+                    const chosen = scannedDays.filter((d) => selectedDates[d.date]);
+                    if (chosen.length === 0) {
+                      setError('Select at least one trading day to prepare data.');
+                      return;
+                    }
+                    setError(null);
+                    try {
+                      const st = await api.startFib916Prepare({ underlying, days: chosen });
+                      setPrepareJob(st);
+                    } catch (e: unknown) {
+                      setError(e instanceof Error ? e.message : 'Failed to start data preparation');
+                    }
+                  }}
+                  disabled={running || prepareJob?.status === 'RUNNING' || prepareJob?.status === 'PAUSED'}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
                 >
-                  <Play className="h-3.5 w-3.5" />
-                  Run Next Batch (Max 40 Uncached)
+                  <RefreshCw className={`h-3.5 w-3.5 ${prepareJob?.status === 'RUNNING' ? 'animate-spin' : ''}`} />
+                  2. Download / Prepare Missing Data
                 </button>
                 <button
                   type="button"
-                  onClick={() => runBatch(null)}
+                  onClick={() => runBatch(0, true)}
                   disabled={running}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-bold text-gray-950 hover:bg-emerald-400 disabled:opacity-50"
                 >
                   <Play className="h-3.5 w-3.5" />
-                  {running ? 'Running 1m...' : 'Run All Selected'}
+                  {running ? 'Running Cached...' : '3. Run Backtest Using Cached Data'}
                 </button>
               </div>
             </div>
+
+            <div className="flex flex-wrap items-center gap-3 rounded-lg border border-gray-800 bg-[#0B0F19] px-3 py-2 text-[11px] text-gray-300">
+              <span>Sessions: <strong>{cacheCoverageStats.total}</strong></span>
+              <span>Fully Cached: <strong className="text-emerald-400">{cacheCoverageStats.bothCount}/{cacheCoverageStats.total}</strong></span>
+              <span>CE Cached: <strong className="text-cyan-300">{cacheCoverageStats.ceCount}</strong></span>
+              <span>PE Cached: <strong className="text-cyan-300">{cacheCoverageStats.peCount}</strong></span>
+              <span>Missing Contracts: <strong className="text-amber-300">{cacheCoverageStats.missingContracts}</strong></span>
+            </div>
+
+            {prepareJob && prepareJob.status !== 'IDLE' && (
+              <div className="rounded-lg border border-cyan-500/30 bg-[#0B0F19] p-3 text-[11px] space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-3 text-gray-200">
+                    <span className="font-bold text-cyan-300">Prepare Job: {prepareJob.status}</span>
+                    <span>Contracts: <strong>{prepareJob.completed_contracts}/{prepareJob.total_contracts}</strong> ({prepareJob.progress_pct}%)</span>
+                    {prepareJob.current_date && <span>Current: <strong className="font-mono">{prepareJob.current_date}</strong></span>}
+                    <span>API: <strong>{prepareJob.api_calls}</strong></span>
+                    <span>Cache Hits: <strong>{prepareJob.cache_hits}</strong></span>
+                    <span>Retries: <strong>{prepareJob.retries}</strong></span>
+                    <span>Failed: <strong className="text-rose-400">{prepareJob.failed_contracts.length}</strong></span>
+                    <span>Elapsed: <strong>{prepareJob.elapsed_sec}s</strong></span>
+                    {prepareJob.eta_sec != null && <span>ETA: <strong>{prepareJob.eta_sec}s</strong></span>}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {prepareJob.status === 'RUNNING' && (
+                      <button type="button" onClick={() => api.pauseFib916Prepare().then(setPrepareJob)} className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-amber-300">Pause</button>
+                    )}
+                    {prepareJob.status === 'PAUSED' && (
+                      <button type="button" onClick={() => api.resumeFib916Prepare().then(setPrepareJob)} className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-emerald-300">Resume</button>
+                    )}
+                    {(prepareJob.status === 'RUNNING' || prepareJob.status === 'PAUSED') && (
+                      <button type="button" onClick={() => api.cancelFib916Prepare().then(setPrepareJob)} className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-rose-300">Cancel</button>
+                    )}
+                    {prepareJob.status !== 'RUNNING' && prepareJob.status !== 'PAUSED' && prepareJob.failed_contracts.length > 0 && (
+                      <button type="button" onClick={() => api.retryFib916PrepareFailed().then(setPrepareJob)} className="rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 text-cyan-300">Retry Failed ({prepareJob.failed_contracts.length})</button>
+                    )}
+                  </div>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded bg-gray-800">
+                  <div className="h-full bg-cyan-400 transition-all" style={{ width: `${Math.min(100, prepareJob.progress_pct)}%` }} />
+                </div>
+              </div>
+            )}
 
             <div className="w-full max-h-60 overflow-auto rounded-lg border border-gray-800 bg-[#0B0F19]">
               <table className="w-full text-left text-xs">
@@ -589,7 +752,11 @@ export const Fib916Backtester: React.FC = () => {
                     <th className="px-3 py-2">Active Expiry</th>
                     <th className="px-3 py-2 text-right">Spot 9:15</th>
                     <th className="px-3 py-2 text-right">Strike</th>
-                    <th className="px-3 py-2">Morning Bias</th>
+                    <th className="px-3 py-2">
+                      VWAP Morning Bias
+                      {!skipNeutralDays && <span className="ml-1 text-[9px] font-normal text-gray-500">(Info Only)</span>}
+                    </th>
+                    <th className="px-3 py-2">Selected Strategy</th>
                     <th className="px-3 py-2">CE 1m Cache</th>
                     <th className="px-3 py-2">PE 1m Cache</th>
                   </tr>
@@ -614,18 +781,49 @@ export const Fib916Backtester: React.FC = () => {
                       <td className="px-3 py-1.5">
                         <span
                           className={`rounded px-2 py-0.5 text-[10px] font-bold ${
-                            d.spot_bias === 'CALL'
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : d.spot_bias === 'PUT'
-                                ? 'bg-rose-500/20 text-rose-300'
-                                : 'bg-gray-700/60 text-gray-300'
+                            !skipNeutralDays
+                              ? 'bg-gray-800 text-gray-400'
+                              : d.spot_bias === 'CALL'
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : d.spot_bias === 'PUT'
+                                  ? 'bg-rose-500/20 text-rose-300'
+                                  : 'bg-gray-700/60 text-gray-300'
                           }`}
                         >
                           {d.spot_bias}
                         </span>
                       </td>
-                      <td className="px-3 py-1.5 text-[11px]">{d.ce_cached ? <span className="text-emerald-400">Cached</span> : <span className="text-amber-400">Needs API</span>}</td>
-                      <td className="px-3 py-1.5 text-[11px]">{d.pe_cached ? <span className="text-emerald-400">Cached</span> : <span className="text-amber-400">Needs API</span>}</td>
+                      <td className="whitespace-nowrap px-3 py-1.5 text-[11px] font-semibold text-cyan-300">
+                        {!skipNeutralDays
+                          ? 'BOTH (CE & PE Race)'
+                          : d.spot_bias === 'CALL'
+                            ? 'Guided CALL (CE)'
+                            : d.spot_bias === 'PUT'
+                              ? 'Guided PUT (PE)'
+                              : 'Skip (NEUTRAL)'}
+                      </td>
+                      <td className="px-3 py-1.5 text-[11px]">
+                        {d.ce_cached ? (
+                          <span className="text-emerald-400">Cached</span>
+                        ) : prepareJob?.failed_contracts?.some((f) => f.date === d.date && f.side === 'CE') ? (
+                          <span className="text-rose-400">Failed</span>
+                        ) : d.is_active ? (
+                          <span className="text-cyan-300">Active / Needs History</span>
+                        ) : (
+                          <span className="text-amber-400">Needs Expired API</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-1.5 text-[11px]">
+                        {d.pe_cached ? (
+                          <span className="text-emerald-400">Cached</span>
+                        ) : prepareJob?.failed_contracts?.some((f) => f.date === d.date && f.side === 'PE') ? (
+                          <span className="text-rose-400">Failed</span>
+                        ) : d.is_active ? (
+                          <span className="text-cyan-300">Active / Needs History</span>
+                        ) : (
+                          <span className="text-amber-400">Needs Expired API</span>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -850,6 +1048,18 @@ export const Fib916Backtester: React.FC = () => {
                   <span>Total Calls: {result.quota_reconciliation.total_api_calls ?? 0}</span>
                 </div>
               )}
+              {result.day_statuses && result.day_statuses.some((d) => d.status !== 'TRADED') && (
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                  <span className="font-semibold text-rose-300">Skipped / Non-Traded Dates:</span>
+                  {result.day_statuses
+                    .filter((d) => d.status !== 'TRADED')
+                    .map((d) => (
+                      <span key={d.date} className="rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 font-mono text-rose-200">
+                        {d.date}: {d.status} ({d.reason})
+                      </span>
+                    ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -906,14 +1116,31 @@ export const Fib916Backtester: React.FC = () => {
                     );
                   })}
                 </select>
-                <button
-                  type="button"
-                  onClick={handleExportCsv}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-1.5 text-xs text-gray-200 hover:border-cyan-500/60"
-                >
-                  <Download className="h-3.5 w-3.5 text-cyan-400" />
-                  Export CSV
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportCsv}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-[#0B0F19] px-3 py-1.5 text-xs text-gray-200 hover:border-cyan-500/60"
+                  >
+                    <Download className="h-3.5 w-3.5 text-cyan-400" />
+                    Export CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const amb = (result.day_statuses ?? []).filter((d) => d.status.startsWith('AMBIGUOUS'));
+                      downloadCsv(
+                        `fib916_ambiguous_${underlying.replace(':', '_')}.csv`,
+                        ['date', 'expiry_date', 'status', 'reason', 'ce_symbol', 'pe_symbol', 'sim_mode'],
+                        amb.map((d) => [d.date, d.expiry_date ?? '', d.status, d.reason, d.ce_symbol ?? '', d.pe_symbol ?? '', d.sim_mode ?? ''])
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-300 hover:border-amber-400"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export Ambiguous Cases
+                  </button>
+                </div>
               </div>
               <div ref={chartContainerRef} className="w-full" />
             </div>

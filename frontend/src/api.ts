@@ -7,6 +7,7 @@ import type {
   ExpiredBacktestResponse,
   ExpiredContractItem,
   ExpiredQuota,
+  Fib916PrepareStatus,
   FyersStatus,
   ScanTradingDaysResponse,
   ScannedTradingDay,
@@ -192,6 +193,9 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  getBackendHealth: () =>
+    request<{ status: string; timestamp: string; git_commit?: string; fib916_schema_version?: string }>('/health'),
+
   runExpiredBatchBacktest: (payload: {
     underlying: string;
     resolution: string;
@@ -207,4 +211,28 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  getFib916ChartCandles: (payload: {
+    underlying: string;
+    date: string;
+    expiry_date: string;
+    strike: number;
+    option_type: string;
+  }) =>
+    request<{ candles: import('./types').ExpiredCandlePoint[] }>('/expired-bt/fib916-chart', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  startFib916Prepare: (payload: { underlying: string; days: ScannedTradingDay[] }) =>
+    request<Fib916PrepareStatus>('/expired-bt/prepare-data/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getFib916PrepareStatus: () => request<Fib916PrepareStatus>('/expired-bt/prepare-data/status'),
+  pauseFib916Prepare: () => request<Fib916PrepareStatus>('/expired-bt/prepare-data/pause', { method: 'POST' }),
+  resumeFib916Prepare: () => request<Fib916PrepareStatus>('/expired-bt/prepare-data/resume', { method: 'POST' }),
+  cancelFib916Prepare: () => request<Fib916PrepareStatus>('/expired-bt/prepare-data/cancel', { method: 'POST' }),
+  retryFib916PrepareFailed: () => request<Fib916PrepareStatus>('/expired-bt/prepare-data/retry-failed', { method: 'POST' }),
 };

@@ -12,6 +12,7 @@ intraday requests against FYERS Standard plan's 10 requests/day limit.
 from __future__ import annotations
 
 import re
+import threading
 import time
 from datetime import datetime, time as dt_time, timedelta
 from typing import Any
@@ -24,6 +25,7 @@ from database import (
     get_cached_expired_contracts,
     get_cached_expired_daily,
     get_cached_expired_fno,
+    get_cached_fib916_all_for_underlying,
     get_cached_fib916_candles,
     get_cached_fib916_entry,
     get_cached_scanned_days,
@@ -1083,8 +1085,8 @@ def fetch_expired_daily_candles_cached(
                 "date_format": "1",
                 "range_from": trade_date,
                 "range_to": trade_date,
-                "include_oi": 1,
-                "include_greeks": 1,
+                "include_oi": 0,
+                "include_greeks": 0,
             }
         )
         increment_fyers_daily_usage(today_str, 1)
@@ -1213,6 +1215,10 @@ def scan_trading_days_v3(
             if pe_sym and not d_copy.get("pe_symbol"):
                 d_copy["pe_symbol"] = pe_sym
             if resolution == "1":
+                if (exp_s, ce_s, "CE", dt_s) not in fib_cached_keys and dt_s > "2026-12-29" and exp_s == "2026-12-31":
+                    if ("2027-01-05", ce_s, "CE", dt_s) in fib_cached_keys:
+                        exp_s = "2027-01-05"
+                        d_copy["expiry_date"] = exp_s
                 d_copy["ce_cached"] = (exp_s, ce_s, "CE", dt_s) in fib_cached_keys
                 d_copy["pe_cached"] = (exp_s, pe_s, "PE", dt_s) in fib_cached_keys
             else:
@@ -1761,8 +1767,8 @@ def _fetch_fib916_candles_strict(
                 "date_format": "1",
                 "range_from": trade_date,
                 "range_to": trade_date,
-                "include_oi": 1,
-                "include_greeks": 1,
+                "include_oi": 0,
+                "include_greeks": 0,
             }
         )
         increment_fyers_daily_usage(today_str, 1)
@@ -1845,6 +1851,7 @@ def _simulate_fib_916_day(
     guided_fut_bars: list[dict[str, Any]] | None = None,
     guided_source: str = "",
     bias_source: str = "",
+    include_candles: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None, dict[str, Any]]:
     """916 Fib 1m simulator with strict validation, causal guided bias, ambiguity & realistic fill handling."""
     resolved_side_mode = (side_mode or ("V11_GUIDED" if skip_neutral_days else "BOTH")).upper()
@@ -1955,8 +1962,13 @@ def _simulate_fib_916_day(
         preview_side = "CE" if (ce_sym and ce_records) else "PE"
         preview_strike = strike_ce if preview_side == "CE" else strike_pe
         if preview_sym and preview_recs:
-            df_ind = compute_v4_option_indicators(preview_recs, {})
-            candles_out = _df_to_chart_candles(df_ind) if not df_ind.empty else []
+            if include_candles:
+                df_ind = compute_v4_option_indicators(preview_recs, {})
+                candles_out = _df_to_chart_candles(df_ind) if not df_ind.empty else []
+                c_cnt = len(candles_out)
+            else:
+                candles_out = []
+                c_cnt = len(preview_recs)
             return [], {
                 "symbol": str(preview_sym),
                 "ce_symbol": ce_sym,
@@ -1965,7 +1977,7 @@ def _simulate_fib_916_day(
                 "expiry_date": expiry_date,
                 "strike": preview_strike,
                 "option_type": preview_side,
-                "candle_count": len(candles_out),
+                "candle_count": c_cnt,
                 "trade_count": 0,
                 "gross_pnl": 0.0,
                 "costs_rs": 0.0,
@@ -2149,8 +2161,13 @@ def _simulate_fib_916_day(
         }
     ]
 
-    df_ind = compute_v4_option_indicators(w_records, {})
-    candles_out = _df_to_chart_candles(df_ind) if not df_ind.empty else []
+    if include_candles:
+        df_ind = compute_v4_option_indicators(w_records, {})
+        candles_out = _df_to_chart_candles(df_ind) if not df_ind.empty else []
+        c_cnt = len(candles_out)
+    else:
+        candles_out = []
+        c_cnt = len(w_records)
     contract_obj = {
         "symbol": w_sym,
         "ce_symbol": ce_sym,
@@ -2159,7 +2176,7 @@ def _simulate_fib_916_day(
         "expiry_date": expiry_date,
         "strike": w_strike,
         "option_type": winner_side,
-        "candle_count": len(candles_out),
+        "candle_count": c_cnt,
         "trade_count": len(trades_out),
         "gross_pnl": gross_pnl,
         "costs_rs": costs_rs,
@@ -2250,7 +2267,11 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
         brokerage_per_order = float(params.get("brokerage_per_order", 0.0))
         taxes_pct = float(params.get("taxes_pct", 0.0))
         slippage_pts = float(params.get("slippage_pts", 0.0))
+        cached_only = bool(params.get("cached_only", False))
+        include_candles = bool(params.get("include_candles", len(days) <= 10))
         fib_side_mode = "BOTH" if (side_mode.upper() == "BOTH" or not skip_neutral_days) else "V11_GUIDED"
+
+        bulk_fib_cache = get_cached_fib916_all_for_underlying(underlying, "1") if cached_only else {}
 
         fib_trades: list[dict[str, Any]] = []
         fib_contracts: list[dict[str, Any]] = []
@@ -2321,15 +2342,24 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
 
             legs_to_fetch = [("CE", int(round(strike_ce))), ("PE", int(round(strike_pe)))]
             for opt_side, opt_strike in legs_to_fetch:
-                rem = (max_uncached_calls - fib_api_calls) if max_uncached_calls is not None else None
-                recs, resolved_sym, fc, st_counts = _fetch_fib916_candles_strict(
-                    underlying=underlying,
-                    expiry_date=expiry_date,
-                    strike=opt_strike,
-                    opt_type=opt_side,
-                    trade_date=trade_date,
-                    max_uncached_remaining=rem,
-                )
+                if cached_only:
+                    cached_hit = bulk_fib_cache.get((expiry_date, opt_strike, opt_side, trade_date))
+                    if cached_hit is not None:
+                        recs, resolved_sym = cached_hit
+                        fc = True
+                    else:
+                        recs, resolved_sym, fc = [], None, False
+                    st_counts = {"contracts_api": 0, "candles_api": 0, "no_data": 0, "retries": 0}
+                else:
+                    rem = (max_uncached_calls - fib_api_calls) if max_uncached_calls is not None else None
+                    recs, resolved_sym, fc, st_counts = _fetch_fib916_candles_strict(
+                        underlying=underlying,
+                        expiry_date=expiry_date,
+                        strike=opt_strike,
+                        opt_type=opt_side,
+                        trade_date=trade_date,
+                        max_uncached_remaining=rem,
+                    )
                 contracts_api_calls += st_counts["contracts_api"]
                 candles_api_calls += st_counts["candles_api"]
                 no_data_calls += st_counts["no_data"]
@@ -2351,7 +2381,9 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
                     pe_recs = recs
 
                 if not recs:
-                    if rem is not None and rem <= 0 and not fc:
+                    if cached_only:
+                        missing_contract = True
+                    elif rem is not None and rem <= 0 and not fc:
                         quota_blocked = True
                     elif not resolved_sym:
                         missing_contract = True
@@ -2397,6 +2429,7 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
                 guided_fut_bars=gf_bars,
                 guided_source=gf_src if fib_side_mode == "V11_GUIDED" else "BOTH_LEGS",
                 bias_source=str(d_obj.get("bias_source") or ""),
+                include_candles=include_candles,
             )
             day_statuses.append(d_stat)
             st_key = d_stat["status"]
@@ -2460,6 +2493,8 @@ def run_expired_batch_backtest(payload: dict[str, Any]) -> dict[str, Any]:
                 "brokerage_per_order": brokerage_per_order,
                 "taxes_pct": taxes_pct,
                 "slippage_pts": slippage_pts,
+                "cached_only": cached_only,
+                "include_candles": include_candles,
                 "lot_size": "HISTORICAL" if lot_override is None else int(lot_override),
             },
             "skip_summary": skip_summary,
@@ -2725,3 +2760,239 @@ def _build_setup_breakdown(trades: list[dict[str, Any]]) -> list[dict[str, Any]]
             }
         )
     return out
+
+
+def get_fib916_chart_candles(payload: dict[str, Any]) -> dict[str, Any]:
+    """Load detailed 1m chart candles + indicators on demand from fib916_candles_cache (0 API calls)."""
+    underlying = str(payload.get("underlying", "NSE:NIFTY50-INDEX"))
+    expiry_date = str(payload["expiry_date"])
+    strike = int(round(float(payload["strike"])))
+    opt_type = str(payload["option_type"]).upper()
+    trade_date = str(payload["date"])
+
+    recs, sym = get_cached_fib916_entry(underlying, expiry_date, strike, opt_type, "1", trade_date)
+    if not recs:
+        raise ValueError(f"Cached 1m candles not found for {underlying} {expiry_date} {strike}{opt_type} on {trade_date}.")
+    df_ind = compute_v4_option_indicators(recs, {})
+    candles_out = _df_to_chart_candles(df_ind) if not df_ind.empty else []
+    return {
+        "symbol": sym or "",
+        "date": trade_date,
+        "expiry_date": expiry_date,
+        "strike": strike,
+        "option_type": opt_type,
+        "candles": candles_out,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Background Prepare-Data Job Manager for FIB_916 (Pause / Resume / Cancel / Retry)
+# ---------------------------------------------------------------------------
+
+_PREPARE_LOCK = threading.Lock()
+_PREPARE_JOB: dict[str, Any] = {
+    "job_id": None,
+    "status": "IDLE",
+    "underlying": "NSE:NIFTY50-INDEX",
+    "total_sessions": 0,
+    "total_contracts": 0,
+    "completed_contracts": 0,
+    "progress_pct": 0.0,
+    "current_date": None,
+    "api_calls": 0,
+    "cache_hits": 0,
+    "retries": 0,
+    "failed_contracts": [],
+    "started_at": 0.0,
+    "elapsed_sec": 0.0,
+    "eta_sec": None,
+    "pause_requested": False,
+    "cancel_requested": False,
+    "error": None,
+    "updated_cache_keys": [],
+}
+
+
+def _snapshot_prepare_job() -> dict[str, Any]:
+    with _PREPARE_LOCK:
+        st = dict(_PREPARE_JOB)
+        st["failed_contracts"] = list(_PREPARE_JOB["failed_contracts"])
+        st["updated_cache_keys"] = list(_PREPARE_JOB["updated_cache_keys"])
+        if st["status"] in ("RUNNING", "PAUSED") and st["started_at"] > 0:
+            elapsed = max(0.0, time.time() - st["started_at"])
+            st["elapsed_sec"] = round(elapsed, 1)
+            done = st["completed_contracts"]
+            tot = st["total_contracts"]
+            st["progress_pct"] = round((done / tot) * 100.0, 1) if tot > 0 else 100.0
+            if done > 0 and tot > done and st["status"] == "RUNNING":
+                rate = elapsed / done
+                st["eta_sec"] = round(rate * (tot - done), 1)
+            else:
+                st["eta_sec"] = 0.0 if done >= tot else None
+        return st
+
+
+def _run_prepare_worker(underlying: str, queue_items: list[dict[str, Any]]) -> None:
+    try:
+        for item in queue_items:
+            while True:
+                with _PREPARE_LOCK:
+                    if _PREPARE_JOB["cancel_requested"]:
+                        _PREPARE_JOB["status"] = "CANCELLED"
+                        return
+                    if not _PREPARE_JOB["pause_requested"]:
+                        _PREPARE_JOB["status"] = "RUNNING"
+                        _PREPARE_JOB["current_date"] = item["date"]
+                        break
+                    _PREPARE_JOB["status"] = "PAUSED"
+                time.sleep(0.25)
+
+            td = str(item["date"])
+            exp = str(item["expiry_date"])
+            strike = int(item["strike"])
+            side = str(item["side"]).upper()
+            try:
+                recs, sym, fc, st_counts = _fetch_fib916_candles_strict(
+                    underlying=underlying,
+                    expiry_date=exp,
+                    strike=strike,
+                    opt_type=side,
+                    trade_date=td,
+                    max_uncached_remaining=None,
+                )
+                with _PREPARE_LOCK:
+                    _PREPARE_JOB["api_calls"] += st_counts["contracts_api"] + st_counts["candles_api"]
+                    _PREPARE_JOB["retries"] += st_counts["retries"]
+                    if fc:
+                        _PREPARE_JOB["cache_hits"] += 1
+                    if recs:
+                        _PREPARE_JOB["updated_cache_keys"].append(f"{td}|{side}")
+                    else:
+                        _PREPARE_JOB["failed_contracts"].append(
+                            {"date": td, "expiry_date": exp, "strike": strike, "side": side, "reason": "NO_DATA_OR_MISSING_SYMBOL", "symbol": sym}
+                        )
+            except Exception as exc:
+                with _PREPARE_LOCK:
+                    _PREPARE_JOB["failed_contracts"].append(
+                        {"date": td, "expiry_date": exp, "strike": strike, "side": side, "reason": str(exc)}
+                    )
+            finally:
+                with _PREPARE_LOCK:
+                    _PREPARE_JOB["completed_contracts"] += 1
+                    done = _PREPARE_JOB["completed_contracts"]
+                    tot = _PREPARE_JOB["total_contracts"]
+                    _PREPARE_JOB["progress_pct"] = round((done / tot) * 100.0, 1) if tot > 0 else 100.0
+
+        with _PREPARE_LOCK:
+            if not _PREPARE_JOB["cancel_requested"]:
+                _PREPARE_JOB["status"] = "COMPLETED"
+                _PREPARE_JOB["elapsed_sec"] = round(max(0.0, time.time() - _PREPARE_JOB["started_at"]), 1)
+                _PREPARE_JOB["eta_sec"] = 0.0
+    except Exception as exc:
+        with _PREPARE_LOCK:
+            _PREPARE_JOB["status"] = "FAILED"
+            _PREPARE_JOB["error"] = str(exc)
+
+
+def start_fib916_prepare_job(underlying: str, days: list[dict[str, Any]]) -> dict[str, Any]:
+    with _PREPARE_LOCK:
+        if _PREPARE_JOB["status"] in ("RUNNING", "PAUSED"):
+            raise ValueError("A FIB_916 data preparation job is already running or paused.")
+
+        cached_keys = list_cached_fib916_keys(underlying, "1")
+        queue_items: list[dict[str, Any]] = []
+        for d in days:
+            td = str(d["date"])
+            exp = str(d["expiry_date"])
+            ce_s = int(round(float(d.get("ce_strike") or d["atm_strike"])))
+            pe_s = int(round(float(d.get("pe_strike") or d["atm_strike"])))
+            if (exp, ce_s, "CE", td) not in cached_keys:
+                queue_items.append({"date": td, "expiry_date": exp, "strike": ce_s, "side": "CE"})
+            if (exp, pe_s, "PE", td) not in cached_keys:
+                queue_items.append({"date": td, "expiry_date": exp, "strike": pe_s, "side": "PE"})
+
+        _PREPARE_JOB.update(
+            {
+                "job_id": f"prep_{int(time.time())}",
+                "status": "RUNNING" if queue_items else "COMPLETED",
+                "underlying": underlying,
+                "total_sessions": len(days),
+                "total_contracts": len(queue_items),
+                "completed_contracts": 0,
+                "progress_pct": 0.0 if queue_items else 100.0,
+                "current_date": queue_items[0]["date"] if queue_items else None,
+                "api_calls": 0,
+                "cache_hits": 0,
+                "retries": 0,
+                "failed_contracts": [],
+                "started_at": time.time(),
+                "elapsed_sec": 0.0,
+                "eta_sec": None if queue_items else 0.0,
+                "pause_requested": False,
+                "cancel_requested": False,
+                "error": None,
+                "updated_cache_keys": [],
+            }
+        )
+
+    if queue_items:
+        t = threading.Thread(target=_run_prepare_worker, args=(underlying, queue_items), daemon=True)
+        t.start()
+    return _snapshot_prepare_job()
+
+
+def get_fib916_prepare_status() -> dict[str, Any]:
+    return _snapshot_prepare_job()
+
+
+def pause_fib916_prepare_job() -> dict[str, Any]:
+    with _PREPARE_LOCK:
+        if _PREPARE_JOB["status"] == "RUNNING":
+            _PREPARE_JOB["pause_requested"] = True
+    return _snapshot_prepare_job()
+
+
+def resume_fib916_prepare_job() -> dict[str, Any]:
+    with _PREPARE_LOCK:
+        if _PREPARE_JOB["status"] in ("RUNNING", "PAUSED"):
+            _PREPARE_JOB["pause_requested"] = False
+            _PREPARE_JOB["status"] = "RUNNING"
+    return _snapshot_prepare_job()
+
+
+def cancel_fib916_prepare_job() -> dict[str, Any]:
+    with _PREPARE_LOCK:
+        if _PREPARE_JOB["status"] in ("RUNNING", "PAUSED"):
+            _PREPARE_JOB["cancel_requested"] = True
+            _PREPARE_JOB["pause_requested"] = False
+    return _snapshot_prepare_job()
+
+
+def retry_fib916_prepare_failed() -> dict[str, Any]:
+    with _PREPARE_LOCK:
+        if _PREPARE_JOB["status"] in ("RUNNING", "PAUSED"):
+            raise ValueError("Cannot retry while a job is active.")
+        failed = list(_PREPARE_JOB["failed_contracts"])
+        if not failed:
+            return _snapshot_prepare_job()
+        underlying = str(_PREPARE_JOB["underlying"])
+        _PREPARE_JOB.update(
+            {
+                "job_id": f"retry_{int(time.time())}",
+                "status": "RUNNING",
+                "total_contracts": len(failed),
+                "completed_contracts": 0,
+                "progress_pct": 0.0,
+                "current_date": failed[0]["date"],
+                "failed_contracts": [],
+                "started_at": time.time(),
+                "elapsed_sec": 0.0,
+                "eta_sec": None,
+                "pause_requested": False,
+                "cancel_requested": False,
+                "error": None,
+            }
+        )
+    t = threading.Thread(target=_run_prepare_worker, args=(underlying, failed), daemon=True)
+    t.start()
+    return _snapshot_prepare_job()
