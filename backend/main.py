@@ -49,6 +49,14 @@ from database import (
     save_backtest_run,
     update_fyers_credentials,
 )
+from class7_service import (
+    get_class7_chart_candles,
+    get_class7_prepare_status,
+    retry_class7_prepare_failed,
+    run_class7_backtest,
+    scan_class7_days,
+    start_class7_prepare_job,
+)
 from fyers_service import (
     evaluate_live_scanner_tick,
     exchange_auth_code,
@@ -1120,5 +1128,55 @@ def expired_bt_prepare_cancel() -> dict[str, Any]:
 def expired_bt_prepare_retry() -> dict[str, Any]:
     try:
         return retry_fib916_prepare_failed()
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# 916 Fibonacci - Class 7 Endpoints (Independent)
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/class7/scan-days")
+def class7_scan_days(payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return scan_class7_days(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/class7/run")
+def class7_run(payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return run_class7_backtest(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/class7/chart")
+def class7_chart(payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return get_class7_chart_candles(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/class7/prepare-data/start")
+def class7_prepare_start(payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return start_class7_prepare_job(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/api/class7/prepare-data/status")
+def class7_prepare_status() -> dict[str, Any]:
+    return get_class7_prepare_status()
+
+
+@app.post("/api/class7/prepare-data/retry-failed")
+def class7_prepare_retry() -> dict[str, Any]:
+    try:
+        return retry_class7_prepare_failed()
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

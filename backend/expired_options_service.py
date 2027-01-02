@@ -1760,17 +1760,17 @@ def _fetch_fib916_candles_strict(
         if resp.get("s") != "ok":
             raise ValueError(f"Fyers history() failed for active {option_symbol} ({trade_date}): {resp}")
         records = _candles_to_records(resp.get("candles") or [])
+        unique: dict[int, dict[str, Any]] = {}
+        for row in records:
+            ts = row["time"]
+            if ts in unique and unique[ts] != row:
+                raise ValueError(f"Conflicting FYERS candles at {ts}. Retry preparation later.")
+            unique[ts] = row
+        records = [unique[t] for t in sorted(unique)]
         if trade_date == today_str:
             start = int(datetime.strptime(trade_date, "%Y-%m-%d").replace(tzinfo=IST, hour=9, minute=15).timestamp())
             expected = range(start, start + 375 * 60, 60)
-            unique = {}
-            for row in records:
-                ts = row["time"]
-                if start <= ts < expected.stop:
-                    if ts in unique and unique[ts] != row:
-                        raise ValueError(f"Conflicting FYERS candles at {ts}. Retry preparation later.")
-                    unique[ts] = row
-            records = [unique[t] for t in sorted(unique)]
+            records = [r for r in records if start <= r["time"] < expected.stop]
             if datetime.now(IST).time() < dt_time(15, 30) or sorted(r["time"] for r in records) != list(expected):
                 raise ValueError("Today’s 09:15–15:29 IST candles are incomplete. Retry preparation later.")
         if records:

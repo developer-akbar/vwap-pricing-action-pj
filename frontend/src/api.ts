@@ -1,6 +1,9 @@
 import type {
   BacktestParams,
   BacktestResponse,
+  Class7PrepareStatus,
+  Class7RunResponse,
+  Class7ScanResponse,
   DayCandlesResponse,
   DbImportResult,
   DbStats,
@@ -235,4 +238,50 @@ export const api = {
   resumeFib916Prepare: () => request<Fib916PrepareStatus>('/expired-bt/prepare-data/resume', { method: 'POST' }),
   cancelFib916Prepare: () => request<Fib916PrepareStatus>('/expired-bt/prepare-data/cancel', { method: 'POST' }),
   retryFib916PrepareFailed: () => request<Fib916PrepareStatus>('/expired-bt/prepare-data/retry-failed', { method: 'POST' }),
+
+  scanClass7Days: (payload: {
+    range_from: string;
+    range_to: string;
+    selection_mode: 'ATM' | 'PREMIUM' | 'FIXED_ITM';
+    premium_threshold: number;
+    itm_offset?: number;
+  }) =>
+    request<Class7ScanResponse>('/class7/scan-days', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  runClass7Backtest: (payload: Record<string, unknown>) =>
+    request<Class7RunResponse>('/class7/run', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getClass7Chart: (payload: {
+    date: string;
+    expiry_date: string;
+    strike: number;
+    option_type: string;
+  }) =>
+    request<{
+      symbol: string;
+      candles: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }>;
+    }>('/class7/chart', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  startClass7Prepare: (payload: {
+    days: unknown[];
+    selection_mode: 'ATM' | 'PREMIUM' | 'FIXED_ITM';
+    premium_threshold: number;
+    itm_offset?: number;
+  }) =>
+    request<Class7PrepareStatus>('/class7/prepare-data/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getClass7PrepareStatus: () => request<Class7PrepareStatus>('/class7/prepare-data/status'),
+  retryClass7PrepareFailed: () => request<Class7PrepareStatus>('/class7/prepare-data/retry-failed', { method: 'POST' }),
 };

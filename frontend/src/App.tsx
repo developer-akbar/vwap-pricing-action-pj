@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { api, APP_PIN_STORAGE_KEY } from './api';
 import { ChartInspector } from './components/ChartInspector';
+import { Class7Backtester } from './components/Class7Backtester';
 import { DashboardBacktest } from './components/DashboardBacktest';
 import { ExpiredOptionsBacktester } from './components/ExpiredOptionsBacktester';
 import { Fib916Backtester } from './components/Fib916Backtester';
@@ -30,7 +31,7 @@ import type {
   UnderlyingSymbol,
 } from './types';
 
-type PageId = 'DASHBOARD' | 'CHART' | 'EXPIRED_BT' | 'FIB_916' | 'SCANNER' | 'SETUP';
+type PageId = 'DASHBOARD' | 'CHART' | 'EXPIRED_BT' | 'FIB_916' | 'CLASS7' | 'SCANNER' | 'SETUP';
 
 class ChartErrorBoundary extends React.Component<
   { children: React.ReactNode; onReset: () => void },
@@ -235,6 +236,7 @@ export function App() {
     { id: 'CHART', label: 'Chart Inspector', icon: <CandlestickChart className="h-4 w-4" /> },
     { id: 'EXPIRED_BT', label: 'AKAL VWAP Strike (5m)', icon: <History className="h-4 w-4" /> },
     { id: 'FIB_916', label: '916 Fibonacci (1m)', icon: <TrendingUp className="h-4 w-4" /> },
+    { id: 'CLASS7', label: '916 Fibonacci – Class 7', icon: <TrendingUp className="h-4 w-4 text-emerald-400" /> },
     { id: 'SCANNER', label: 'Live Scanner', icon: <Radio className="h-4 w-4" /> },
     { id: 'SETUP', label: 'Fyers & Manual', icon: <BookOpen className="h-4 w-4" /> },
   ];
@@ -544,6 +546,7 @@ export function App() {
           )}
           {page === 'EXPIRED_BT' && <ExpiredOptionsBacktester />}
           {page === 'FIB_916' && <Fib916Backtester />}
+          {page === 'CLASS7' && <Class7Backtester />}
           {page === 'SCANNER' && <LiveScanner underlying={underlying} mode={mode} />}
           {page === 'SETUP' && <FyersSetupManual onStatusUpdated={setFyersStatus} />}
         </main>

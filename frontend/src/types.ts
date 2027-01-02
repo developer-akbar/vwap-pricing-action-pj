@@ -494,3 +494,116 @@ export interface Fib916PrepareStatus {
   error: string | null;
   updated_cache_keys?: string[];
 }
+
+export interface Class7ScannedDay {
+  date: string;
+  expiry_date: string;
+  spot_open: number;
+  atm_strike: number;
+  ce_strike: number | null;
+  ce_symbol: string | null;
+  ce_premium_0915: number | null;
+  ce_cached: boolean;
+  ce_status: string;
+  pe_strike: number | null;
+  pe_symbol: string | null;
+  pe_premium_0915: number | null;
+  pe_cached: boolean;
+  pe_status: string;
+}
+
+export interface Class7ScanResponse {
+  underlying: string;
+  selection_mode: string;
+  premium_threshold: number;
+  available_thresholds: Record<string, number>;
+  days: Class7ScannedDay[];
+}
+
+export interface Class7Trade {
+  date: string;
+  expiry_date: string;
+  strike: number | null;
+  ce_strike: number | null;
+  pe_strike: number | null;
+  option_type: 'CE' | 'PE' | string;
+  option_symbol: string | null;
+  ce_symbol: string | null;
+  pe_symbol: string | null;
+  first_open: number;
+  first_high: number;
+  first_low: number;
+  first_close: number;
+  range: number;
+  fib_base: number;
+  fib_width: number;
+  trigger_price: number;
+  entry_time: string;
+  entry_ts: number;
+  entry_price: number;
+  sl_price: number;
+  t1_price: number;
+  t2_price: number;
+  t3_price: number;
+  target_price: number;
+  exit_time: string;
+  exit_ts: number;
+  exit_price: number;
+  exit_reason: string;
+  target_missed_pts: number | null;
+  lot_size: number;
+  investment: number;
+  gross_pnl: number;
+  costs_rs: number;
+  net_pnl: number;
+}
+
+export interface Class7Summary {
+  trades: number;
+  wins: number;
+  losses: number;
+  win_rate: number;
+  gross_pnl: number;
+  total_costs: number;
+  net_pnl: number;
+  max_drawdown: number;
+  profit_factor: number;
+  expectancy: number;
+  avg_win: number;
+  avg_loss: number;
+  max_consecutive_losses: number;
+  min_investment: number;
+  avg_investment: number;
+  median_investment: number;
+  max_investment: number;
+  p90_investment: number;
+  trades_gt_15000: number;
+  trades_gt_20000: number;
+}
+
+export interface Class7RunResponse {
+  summary: Class7Summary;
+  monthly: Array<Class7Summary & { month: string }>;
+  target_comparison: Array<Class7Summary & { label: string; target_mult: number }>;
+  skip_summary: Record<string, number>;
+  day_statuses: Array<{ date: string; expiry_date: string; status: string; reason: string }>;
+  trades: Class7Trade[];
+}
+
+export interface Class7PrepareStatus {
+  job_id: string | null;
+  status: 'IDLE' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+  selection_mode: string;
+  premium_threshold: number;
+  total_dates: number;
+  completed_dates: number;
+  progress_pct: number;
+  current_date: string | null;
+  api_calls: number;
+  cache_hits: number;
+  retries: number;
+  failed_contracts: Array<{ date: string; expiry_date: string; strike: number; side: string; reason: string }>;
+  elapsed_sec: number;
+  eta_sec: number | null;
+  error: string | null;
+}
